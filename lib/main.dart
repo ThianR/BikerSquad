@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:qr_code_scanner/qr_code_scanner.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:network_info_plus/network_info_plus.dart';
 import 'core/models/member.dart';
 import 'core/models/session_config.dart';
 import 'modules/profile/profile_repository.dart';
 import 'core/network/network_service.dart';
-import 'core/audio/audio_engine.dart';
-import 'core/security/security_provider.dart';
 import 'package:wifi_iot/wifi_iot.dart';
+import 'core/services/shared_prefs_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 void main() async {
@@ -19,7 +19,7 @@ void main() async {
 
 class BikeSquadApp extends StatelessWidget {
   final Member profile;
-  BikeSquadApp({this.profile});
+  BikeSquadApp({required this.profile});
 
   @override
   Widget build(BuildContext context) {
@@ -27,9 +27,10 @@ class BikeSquadApp extends StatelessWidget {
       title: 'BikeSquad',
       theme: ThemeData(
         brightness: Brightness.dark,
-        primarySwatch: Colors.orange,
-        scaffoldBackgroundColor: Color(0xFF121212),
-        accentColor: Colors.orangeAccent,
+        colorScheme: ColorScheme.fromSwatch(
+          primarySwatch: Colors.orange,
+          brightness: Brightness.dark,
+        ).copyWith(secondary: Colors.orangeAccent),
       ),
       home: MainNavigation(profile: profile),
     );
@@ -38,7 +39,7 @@ class BikeSquadApp extends StatelessWidget {
 
 class MainNavigation extends StatefulWidget {
   final Member profile;
-  MainNavigation({this.profile});
+  MainNavigation({required this.profile});
 
   @override
   _MainNavigationState createState() => _MainNavigationState();
@@ -46,7 +47,7 @@ class MainNavigation extends StatefulWidget {
 
 class _MainNavigationState extends State<MainNavigation> {
   int _selectedIndex = 0;
-  Member _currentProfile;
+  late Member _currentProfile;
 
   @override
   void initState() {
@@ -73,8 +74,8 @@ class _MainNavigationState extends State<MainNavigation> {
         currentIndex: _selectedIndex,
         onTap: (index) => setState(() => _selectedIndex = index),
         items: [
-          BottomNavigationBarItem(icon: Icon(Icons.group), title: Text('Enjambre')),
-          BottomNavigationBarItem(icon: Icon(Icons.person), title: Text('Perfil')),
+          BottomNavigationBarItem(icon: Icon(Icons.group), label: 'Enjambre'),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
         ],
       ),
     );
@@ -83,7 +84,7 @@ class _MainNavigationState extends State<MainNavigation> {
 
 class HomeScreen extends StatelessWidget {
   final Member profile;
-  HomeScreen({this.profile});
+  HomeScreen({required this.profile});
 
   @override
   Widget build(BuildContext context) {
@@ -154,69 +155,118 @@ class ScanQRPage extends StatefulWidget {
 }
 
 class _ScanQRPageState extends State<ScanQRPage> {
-  final GlobalKey qrKey = GlobalKey(debugLabel: 'QR');
-  QRViewController controller;
+  final MobileScannerController controller = MobileScannerController();
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text("Escaneando Enjambre")),
-      body: QRView(
-        key: qrKey,
-        onQRViewCreated: _onQRViewCreated,
-        overlay: QrScannerOverlayShape(
-          borderColor: Colors.orange,
-          borderRadius: 10,
-          borderLength: 30,
-          borderWidth: 10,
-          cutOutSize: 300,
-        ),
+      body: Stack(
+        children: [
+          MobileScanner(
+            controller: controller,
+            onDetect: _onDetect,
+          ),
+          Center(
+            child: Container(
+              width: 300,
+              height: 300,
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.orange, width: 10),
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  void _onQRViewCreated(QRViewController controller) {
-    this.controller = controller;
-    final NetworkService _networkService = NetworkService();
+  void _onDetect(BarcodeCapture capture) async {
+    final List<Barcode> barcodes = capture.barcodes;
+    if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
+      final String code = barcodes.first.rawValue!;
 
-    controller.scannedDataStream.listen((scanData) async {
-      if (scanData != null && scanData.code != null) {
-        controller.pauseCamera();
+      // Solicitar permisos críticos para Android 13+
+      Map<Permission, PermissionStatus> statuses = await [
+        Permission.camera,
+        Permission.location,
+        Permission.nearbyWifiDevices,
+      ].request();
+
+      if (statuses[Permission.camera]!.isGranted && 
+          statuses[Permission.location]!.isGranted && 
+          statuses[Permission.nearbyWifiDevices]!.isGranted) {
+        
+        controller.stop();
+        final NetworkService _networkService = NetworkService();
         try {
-          SessionConfig config = SessionConfig.fromQrString(scanData.code);
-          
-          // 1. Solicitar permisos de ubicación para conectar al Wi-Fi
-          if (await Permission.location.request().isGranted) {
-            // 2. Intentar conectarse al Wi-Fi del Host
+          SessionConfig config = SessionConfig.fromQrString(code);
+          String ssid = config.ssid;
+          String pass = config.password;
+
+          if (statuses[Permission.location]!.isGranted &&
+              statuses[Permission.nearbyWifiDevices]!.isGranted) {
+            
+            await WiFiForIoTPlugin.setEnabled(true, shouldOpenSettings: true);
+            
+            await Future.delayed(const Duration(milliseconds: 500));
+
             bool connected = await WiFiForIoTPlugin.connect(
-              config.ssid,
-              password: config.password,
+              ssid,
+              password: pass,
               security: NetworkSecurity.WPA,
+              joinOnce: false,
+              withInternet: false,
             );
 
             if (connected) {
-              // esperar un momento a que se asigne IP
-              await Future.delayed(Duration(seconds: 3));
+              await Future.delayed(const Duration(seconds: 3));
               
-              // 3. En Android Hotspot, la IP del Host suele ser 192.168.43.1
-              // Intentaremos conectarnos a esa por defecto.
-              String hostIp = "192.168.43.1";
+              // Obtener la IP real del Host (Gateway)
+              final info = NetworkInfo();
+              String? hostIp = await info.getWifiGatewayIP();
               
-              // 4. Unirse como cliente de BikeSquad
-              await _networkService.joinAsClient(hostIp);
-              
-              Navigator.pop(context, true); // Retornar éxito
+              // Si falla el gateway, probamos la IP clásica de Android Hotspot
+              hostIp ??= "192.168.43.1";
+
+              try {
+                 await _networkService.joinAsClient(hostIp);
+                 ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text("¡Conectado y unido al enjambre $ssid!")),
+                 );
+                 Navigator.pop(context, true); 
+              } catch (e) {
+                 _showError("Wi-Fi conectado, pero no se encontró el enjambre en $hostIp.");
+                 controller.start();
+              }
             } else {
-              _showError("No se pudo conectar al Wi-Fi del Enjambre");
-              controller.resumeCamera();
+              connected = await WiFiForIoTPlugin.connect(ssid, password: pass, joinOnce: false, withInternet: false);
+              if (connected) {
+                 await Future.delayed(const Duration(seconds: 3));
+                 final info = NetworkInfo();
+                 String? hostIp = await info.getWifiGatewayIP() ?? "192.168.43.1";
+                 await _networkService.joinAsClient(hostIp);
+                 Navigator.pop(context, true);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: Colors.red,
+                    content: Text("Fallo al conectar a $ssid."),
+                  ),
+                );
+                controller.start();
+              }
             }
           }
         } catch (e) {
           _showError("Error al procesar QR: $e");
-          controller.resumeCamera();
+          controller.start();
         }
+      } else {
+        _showError("Se necesitan permisos de Cámara, Ubicación y Dispositivos Cercanos.");
       }
-    });
+    }
   }
 
   void _showError(String msg) {
@@ -225,7 +275,7 @@ class _ScanQRPageState extends State<ScanQRPage> {
 
   @override
   void dispose() {
-    controller?.dispose();
+    controller.dispose();
     super.dispose();
   }
 }
@@ -236,9 +286,27 @@ class CreateSwarmScreen extends StatefulWidget {
 }
 
 class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
-  SessionConfig config;
+  SessionConfig? config;
   final NetworkService _networkService = NetworkService();
   List<String> _connectedDevices = [];
+
+  final TextEditingController _ssidController = TextEditingController();
+  final TextEditingController _passController = TextEditingController();
+  final SharedPrefsService _prefs = SharedPrefsService();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedCredentials();
+  }
+
+  void _loadSavedCredentials() async {
+    final creds = await _prefs.getHotspotCredentials();
+    setState(() {
+      _ssidController.text = creds['ssid'] ?? "BikeSquad_Hotspot";
+      _passController.text = creds['pass'] ?? "secure_ride!";
+    });
+  }
 
   void _generateSwarm() async {
     // 1. Pedir permisos
@@ -246,14 +314,17 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
       Permission.location,
     ].request();
 
-    if (statuses[Permission.location].isGranted) {
+    if (statuses[Permission.location]!.isGranted) {
       // 2. Notificar al usuario sobre el Hotspot manual
       _showHotspotDialog();
 
+      // 2. Guardar para la próxima vez
+      await _prefs.saveHotspotCredentials(_ssidController.text, _passController.text);
+
       setState(() {
         config = SessionConfig(
-          ssid: "BikeSquad_Hotspot",
-          password: "secure_ride!",
+          ssid: _ssidController.text,
+          password: _passController.text,
           encryptionKey: "A" * 32,
           swarmId: "Swarm_${DateTime.now().millisecondsSinceEpoch}",
         );
@@ -278,18 +349,17 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
       context: context,
       builder: (c) => AlertDialog(
         title: Text("Paso Importante"),
-        content: Text("Por favor, asegúrate de activar tu 'Hotspot' o 'Punto de Acceso' manualmente en los ajustes de tu teléfono con el SSID 'BikeSquad_Hotspot'."),
+        content: Text("Por favor, asegúrate de activar tu 'Hotspot' o 'Punto de Acceso' manualmente con estos datos:\n\nSSID: ${_ssidController.text}\nPassword: ${_passController.text}"),
         actions: [
-          FlatButton(
+          TextButton(
             child: Text("ABRIR AJUSTES"),
             onPressed: () {
-              WiFiForIoTPlugin.setEnabled(true); // Intento de habilitar wifi si estuviera apagado
-              // Nota: No hay API directa estable para abrir Hotspot settings en todos los Android, 
-              // el usuario debe hacerlo.
+              // Intent directo a la configuración de Hotspot en la mayoría de Android
+              WiFiForIoTPlugin.setEnabled(true); 
               Navigator.pop(c);
             },
           ),
-          FlatButton(
+          TextButton(
             child: Text("YA LO ACTIVÉ"),
             onPressed: () => Navigator.pop(c),
           )
@@ -301,6 +371,8 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
   @override
   void dispose() {
     _networkService.dispose();
+    _ssidController.dispose();
+    _passController.dispose();
     super.dispose();
   }
 
@@ -321,13 +393,33 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
                 SizedBox(height: 12),
                 Text(config == null 
-                  ? "Activa tu Hotspot para que tus compañeros se conecten a tu red local."
+                  ? "Ingresa los datos de tu Hotspot y actívalo manualmente."
                   : "Tus compañeros deben escanear este código:", 
                   textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+                SizedBox(height: 24),
+                if (config == null) ...[
+                  TextField(
+                    controller: _ssidController,
+                    decoration: InputDecoration(
+                      labelText: "Nombre del Hotspot (SSID)",
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      prefixIcon: Icon(Icons.wifi),
+                    ),
+                  ),
+                  SizedBox(height: 16),
+                  TextField(
+                    controller: _passController,
+                    decoration: InputDecoration(
+                      labelText: "Contraseña del Hotspot",
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      prefixIcon: Icon(Icons.lock),
+                    ),
+                  ),
+                ],
                 SizedBox(height: 32),
                 if (config != null) ...[
-                  QrImage(
-                    data: config.toQrString(),
+                  QrImageView(
+                    data: config!.toQrString(),
                     version: QrVersions.auto,
                     size: 200.0,
                     foregroundColor: Colors.white,
@@ -349,12 +441,15 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
                 ],
                 SizedBox(height: 32),
                 if (config == null)
-                  RaisedButton(
-                    color: Colors.orange,
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.orange,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+                    ),
                     onPressed: _generateSwarm,
                     child: Text("GENERAR CÓDIGO QR"),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
                   ),
               ],
             ),
@@ -368,15 +463,15 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
 class ProfileScreen extends StatefulWidget {
   final Member profile;
   final Function(Member) onUpdate;
-  ProfileScreen({this.profile, this.onUpdate});
+  ProfileScreen({required this.profile, required this.onUpdate});
 
   @override
   _ProfileScreenState createState() => _ProfileScreenState();
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  TextEditingController _nameController;
-  ProfileRepository _repo = ProfileRepository();
+  late TextEditingController _nameController;
+  final ProfileRepository _repo = ProfileRepository();
 
   @override
   void initState() {
@@ -406,18 +501,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
             SizedBox(height: 40),
             SizedBox(
               width: double.infinity,
-              child: RaisedButton(
-                color: Colors.orange,
-                elevation: 4,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange,
+                  foregroundColor: Colors.white,
+                  elevation: 4,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                ),
                 onPressed: () async {
                   await _repo.saveProfile(_nameController.text, "");
                   Member updated = Member(id: widget.profile.id, name: _nameController.text);
                   widget.onUpdate(updated);
-                  Scaffold.of(context).showSnackBar(SnackBar(content: Text("Perfil guardado con éxito")));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Perfil guardado con éxito")));
                 },
                 child: Text("GUARDAR DATOS"),
-                padding: EdgeInsets.symmetric(vertical: 20),
               ),
             )
           ],
