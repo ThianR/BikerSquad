@@ -5,7 +5,7 @@ import '../../core/models/member.dart';
 // Maneja la detección de caída del Host y la migración (Tarea 9)
 class SwarmManager {
   List<Member> members = [];
-  Timer _heartbeatTimer;
+  Timer? _heartbeatTimer;
   final String currentUserId;
   bool isHost;
 
@@ -38,17 +38,22 @@ class SwarmManager {
     if (isHost) {
       // Remover clientes obsoletos (Timeout > 10 seg)
       members.removeWhere((m) => 
-        _lastSeen.containsKey(m.id) && now.difference(_lastSeen[m.id]).inSeconds > 10
+        _lastSeen.containsKey(m.id) && now.difference(_lastSeen[m.id]!).inSeconds > 10
       );
     } else {
       // Lógica de migración
       // Si el Host no responde por mas de X segundos evaluar candidatos
       // (simplificado por estructura)
-      var hostId = members.firstWhere((m) => m.isHost, orElse: () => null)?.id;
-      if (hostId != null && _lastSeen.containsKey(hostId)) {
-         if (now.difference(_lastSeen[hostId]).inSeconds > 5) {
-             _triggerHostMigration();
-         }
+      try {
+        var host = members.firstWhere((m) => m.isHost);
+        String hostId = host.id;
+        if (_lastSeen.containsKey(hostId)) {
+          if (now.difference(_lastSeen[hostId]!).inSeconds > 5) {
+            _triggerHostMigration();
+          }
+        }
+      } catch (e) {
+        // No hay host definido
       }
     }
   }
@@ -61,8 +66,6 @@ class SwarmManager {
   }
 
   void stop() {
-    if (_heartbeatTimer != null) {
-      _heartbeatTimer.cancel();
-    }
+    _heartbeatTimer?.cancel();
   }
 }

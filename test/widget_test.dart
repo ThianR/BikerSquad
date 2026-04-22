@@ -8,12 +8,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:appsquad/main.dart';
+import 'package:bikersquad/main.dart';
+import 'package:bikersquad/core/models/member.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
+  testWidgets('Smoke test', (WidgetTester tester) async {
     // Build our app and trigger a frame.
-    await tester.pumpWidget(MyApp());
+    await tester.pumpWidget(BikeSquadApp(profile: Member(id: '1', name: 'Test')));
 
     // Verify that our counter starts at 0.
     expect(find.text('0'), findsOneWidget);

@@ -1,17 +1,15 @@
-import 'package:flutter/foundation.dart';
-
 // Modelo de datos para un miembro del enjambre
 class Member {
   final String id;
   final String name;
-  final String avatarUrl;
-  final String ipAddress;
+  final String? avatarUrl;
+  final String? ipAddress;
   final bool isHost;
   final int stabilityScore;
 
   Member({
-    @required this.id,
-    @required this.name,
+    required this.id,
+    required this.name,
     this.avatarUrl,
     this.ipAddress,
     this.isHost = false,

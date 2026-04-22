@@ -13,9 +13,9 @@ class ProfileRepository {
   Future<Member> getLocalProfile() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     
-    String id = prefs.getString(KEY_ID);
+    String? id = prefs.getString(KEY_ID);
     if (id == null || id.isEmpty) {
-      id = Uuid().v4();
+      id = const Uuid().v4();
       await prefs.setString(KEY_ID, id);
     }
 

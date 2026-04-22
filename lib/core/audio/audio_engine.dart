@@ -12,7 +12,7 @@ class AudioEngine {
   final StreamController<List<int>> _microphoneController = StreamController<List<int>>.broadcast();
   Stream<List<int>> get encodedAudioStream => _microphoneController.stream;
 
-  StreamSubscription _nativeStreamSub;
+  StreamSubscription? _nativeStreamSub;
 
   // Inicializa el hardware
   Future<void> initializeEngine() async {
@@ -26,7 +26,7 @@ class AudioEngine {
     
     _nativeStreamSub = _audioStream.receiveBroadcastStream().listen((data) {
       // Data es un buffer PCM comprimido a Opus en código nativo (Kotlin/Swift)
-      if (data is List<int> || (data != null && data.length > 0)) {
+      if (data != null) {
         _microphoneController.add(List<int>.from(data));
       }
     });
@@ -35,9 +35,7 @@ class AudioEngine {
   // Detiene la captura explícitamente
   Future<void> stopCapture() async {
     await _audioChannel.invokeMethod('stopCapture');
-    if (_nativeStreamSub != null) {
-      await _nativeStreamSub.cancel();
-    }
+    await _nativeStreamSub?.cancel();
   }
 
   // Envía el stream opus recibido nuevamente al nativo para ser procesado/reproducido 

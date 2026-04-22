@@ -4,12 +4,10 @@ import 'package:multicast_dns/multicast_dns.dart';
 // Servicio de descubrimiento de red (mDNS)
 // Cumple con el requerimiento de detectar enjambres automáticos (Tarea 4)
 class MDNSService {
-  MDnsClient _client;
+  final MDnsClient _client;
   final String serviceType = '_bikesquad._udp.local';
 
-  MDNSService() {
-    _client = MDnsClient();
-  }
+  MDNSService() : _client = MDnsClient();
 
   // Busca hosts disponibles publicando el servicio en la red local
   Future<List<String>> discoverHosts(String swarmId) async {
@@ -43,8 +41,6 @@ class MDNSService {
 
   // Stop mDNS Client
   void stopClient() {
-    if (_client != null) {
-      _client.stop();
-    }
+    _client.stop();
   }
 }

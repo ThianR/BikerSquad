@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:appsquad/core/models/member.dart';
-import 'package:appsquad/core/models/session_config.dart';
+import 'package:bikersquad/core/models/member.dart';
+import 'package:bikersquad/core/models/session_config.dart';
 
 void main() {
   group('Model Tests (Tarea 2 y 8)', () {

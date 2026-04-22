@@ -9,6 +9,7 @@ build/
 
 # Android
 .gradle/
+.kotlin/
 local.properties
 *.apk
 *.ap_

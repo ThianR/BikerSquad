@@ -9,6 +9,7 @@ import 'core/network/network_service.dart';
 import 'package:wifi_iot/wifi_iot.dart';
 import 'core/services/shared_prefs_service.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'modules/session/active_swarm_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -102,7 +103,7 @@ class HomeScreen extends StatelessWidget {
             "Crear Enjambre",
             "Inicia un hotspot y genera un QR",
             Icons.wifi_tethering,
-            () => Navigator.push(context, MaterialPageRoute(builder: (c) => CreateSwarmScreen())),
+            () => Navigator.push(context, MaterialPageRoute(builder: (c) => CreateSwarmScreen(currentProfile: profile))),
           ),
           SizedBox(height: 24),
           _buildMenuButton(
@@ -110,7 +111,7 @@ class HomeScreen extends StatelessWidget {
             "Unirme a Enjambre",
             "Escanea el código QR de un amigo",
             Icons.camera_alt,
-            () => Navigator.push(context, MaterialPageRoute(builder: (c) => ScanQRPage())),
+            () => Navigator.push(context, MaterialPageRoute(builder: (c) => ScanQRPage(currentProfile: profile))),
           ),
         ],
       ),
@@ -150,12 +151,16 @@ class HomeScreen extends StatelessWidget {
 }
 
 class ScanQRPage extends StatefulWidget {
+  final Member currentProfile;
+  const ScanQRPage({Key? key, required this.currentProfile}) : super(key: key);
+
   @override
   _ScanQRPageState createState() => _ScanQRPageState();
 }
 
 class _ScanQRPageState extends State<ScanQRPage> {
   final MobileScannerController controller = MobileScannerController();
+  bool _isConnecting = false;
 
   @override
   Widget build(BuildContext context) {
@@ -167,16 +172,33 @@ class _ScanQRPageState extends State<ScanQRPage> {
             controller: controller,
             onDetect: _onDetect,
           ),
-          Center(
-            child: Container(
-              width: 300,
-              height: 300,
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.orange, width: 10),
-                borderRadius: BorderRadius.circular(10),
+          if (!_isConnecting)
+            Center(
+              child: Container(
+                width: 300,
+                height: 300,
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.orange, width: 10),
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
             ),
-          ),
+          if (_isConnecting)
+            Container(
+              color: Colors.black87,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: Colors.orange),
+                    SizedBox(height: 24),
+                    Text("Estableciendo conexión...", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 8),
+                    Text("Buscando enjambre en la red", style: TextStyle(color: Colors.white70)),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -197,7 +219,7 @@ class _ScanQRPageState extends State<ScanQRPage> {
       if (statuses[Permission.camera]!.isGranted && 
           statuses[Permission.location]!.isGranted && 
           statuses[Permission.nearbyWifiDevices]!.isGranted) {
-        
+        setState(() => _isConnecting = true);
         controller.stop();
         final NetworkService _networkService = NetworkService();
         try {
@@ -208,60 +230,60 @@ class _ScanQRPageState extends State<ScanQRPage> {
           if (statuses[Permission.location]!.isGranted &&
               statuses[Permission.nearbyWifiDevices]!.isGranted) {
             
-            await WiFiForIoTPlugin.setEnabled(true, shouldOpenSettings: true);
-            
+            // No forzar abrir ajustes. Solo preparar el WiFi si el SO lo permite en background.
+            await WiFiForIoTPlugin.setEnabled(true);
             await Future.delayed(const Duration(milliseconds: 500));
 
-            bool connected = await WiFiForIoTPlugin.connect(
-              ssid,
-              password: pass,
-              security: NetworkSecurity.WPA,
-              joinOnce: false,
-              withInternet: false,
-            );
+            // Comprobar si YA estamos conectados al Hotspot manualmente por el usuario.
+            String? currentSSID = await WiFiForIoTPlugin.getSSID();
+            currentSSID = currentSSID?.replaceAll('"', ''); // Android sometimes adds quotes
+
+            bool connected = (currentSSID == ssid);
+
+            // Si no estamos conectados, intentar forzar la conexion (falla en algunos Android 14+).
+            if (!connected) {
+              connected = await WiFiForIoTPlugin.connect(
+                ssid,
+                password: pass,
+                security: NetworkSecurity.WPA,
+                joinOnce: false,
+                withInternet: false,
+              );
+            }
 
             if (connected) {
-              await Future.delayed(const Duration(seconds: 3));
-              
-              // Obtener la IP real del Host (Gateway)
-              final info = NetworkInfo();
-              String? hostIp = await info.getWifiGatewayIP();
-              
-              // Si falla el gateway, probamos la IP clásica de Android Hotspot
-              hostIp ??= "192.168.43.1";
-
-              try {
-                 await _networkService.joinAsClient(hostIp);
-                 ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text("¡Conectado y unido al enjambre $ssid!")),
-                 );
-                 Navigator.pop(context, true); 
-              } catch (e) {
-                 _showError("Wi-Fi conectado, pero no se encontró el enjambre en $hostIp.");
-                 controller.start();
-              }
+              await Future.delayed(const Duration(seconds: 2));
             } else {
-              connected = await WiFiForIoTPlugin.connect(ssid, password: pass, joinOnce: false, withInternet: false);
-              if (connected) {
-                 await Future.delayed(const Duration(seconds: 3));
-                 final info = NetworkInfo();
-                 String? hostIp = await info.getWifiGatewayIP() ?? "192.168.43.1";
-                 await _networkService.joinAsClient(hostIp);
-                 Navigator.pop(context, true);
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: Colors.red,
-                    content: Text("Fallo al conectar a $ssid."),
-                  ),
-                );
-                controller.start();
-              }
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Intentando acceso de rescate a la red...")));
+            }
+
+            // [EXTREMADAMENTE CRÍTICO] Forzar que Android use el Wi-Fi para Sockets incluso si no hay internet!
+            // Si no se hace, Android rutea todo el UDP/TCP a Datos Móviles y nunca se encontrarán.
+            await WiFiForIoTPlugin.forceWifiUsage(true);
+
+            // Pase lo que pase, intentamos descubrir al Host. Si conecto (o ya lo estaba), esto funcionará.
+            try {
+               await _networkService.discoverAndJoin();
+               Navigator.pushReplacement(
+                 context,
+                 MaterialPageRoute(builder: (context) => ActiveSwarmScreen(networkService: _networkService, currentProfile: widget.currentProfile, config: config))
+               );
+            } catch (e) {
+               if (mounted) {
+                 setState(() => _isConnecting = false);
+                 await WiFiForIoTPlugin.forceWifiUsage(false); // Limpiar flag
+                 _showError("No se detectó el enjambre en la red.");
+                 controller.start();
+               }
             }
           }
         } catch (e) {
-          _showError("Error al procesar QR: $e");
-          controller.start();
+          if (mounted) {
+            setState(() => _isConnecting = false);
+            await WiFiForIoTPlugin.forceWifiUsage(false);
+            _showError("Error al procesar QR: $e");
+            controller.start();
+          }
         }
       } else {
         _showError("Se necesitan permisos de Cámara, Ubicación y Dispositivos Cercanos.");
@@ -281,6 +303,9 @@ class _ScanQRPageState extends State<ScanQRPage> {
 }
 
 class CreateSwarmScreen extends StatefulWidget {
+  final Member currentProfile;
+  const CreateSwarmScreen({Key? key, required this.currentProfile}) : super(key: key);
+
   @override
   _CreateSwarmScreenState createState() => _CreateSwarmScreenState();
 }
@@ -288,7 +313,6 @@ class CreateSwarmScreen extends StatefulWidget {
 class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
   SessionConfig? config;
   final NetworkService _networkService = NetworkService();
-  List<String> _connectedDevices = [];
 
   final TextEditingController _ssidController = TextEditingController();
   final TextEditingController _passController = TextEditingController();
@@ -333,14 +357,11 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
       // 3. Iniciar Servidor de BikeSquad
       await _networkService.startAsHost();
       
-      // 4. Escuchar conexiones entrantes
-      _networkService.controlStream.listen((msg) {
-        if (msg.contains("HOST_RECV: JOIN_SWARM")) {
-          setState(() {
-            _connectedDevices.add("Dispositivo Detectado (${DateTime.now().hour}:${DateTime.now().minute})");
-          });
-        }
-      });
+      // Pasar a ActiveSwarmScreen, que tomara control de _networkService y sus recursos.
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (context) => ActiveSwarmScreen(networkService: _networkService, currentProfile: widget.currentProfile, config: config!))
+      );
     }
   }
 
@@ -428,16 +449,7 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
                   ),
                   SizedBox(height: 24),
                   Divider(color: Colors.white24),
-                  Text("Dispositivos en la red:", style: TextStyle(color: Colors.orange)),
-                  if (_connectedDevices.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Text("Esperando compañeros...", style: TextStyle(fontStyle: FontStyle.italic, color: Colors.white38)),
-                    ),
-                  ..._connectedDevices.map((d) => ListTile(
-                    leading: Icon(Icons.check_circle, color: Colors.green),
-                    title: Text(d),
-                  )).toList(),
+                  Text("Escanea para unirte al Enjambre Activo", style: TextStyle(color: Colors.orange)),
                 ],
                 SizedBox(height: 32),
                 if (config == null)

@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 // Configuración de la sesión de BikeSquad
 // Abstracción para el String contenido en el QR (Tarea 8)
 class SessionConfig {
@@ -9,10 +7,10 @@ class SessionConfig {
   final String swarmId;
 
   SessionConfig({
-    @required this.ssid,
-    @required this.password,
-    @required this.encryptionKey,
-    @required this.swarmId,
+    required this.ssid,
+    required this.password,
+    required this.encryptionKey,
+    required this.swarmId,
   });
 
   // Genera el string que se codificará en la imagen QR
