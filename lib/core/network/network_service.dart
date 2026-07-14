@@ -1,14 +1,19 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:network_info_plus/network_info_plus.dart';
 import '../models/peer.dart';
 
 // Servicio de Red: Gestion de Sockets UDP (Audio) y TCP (Control/Handshake)
 // Añadido: Control de pares (Peers) por Broadcast UDP y Unicast de audio.
 class NetworkService {
-  final int audioPort = 44444;
-  final int controlPort = 44445;
-  final int discoveryPort = 44446;
-  final int presencePort = 44447; // Nuevo puerto para P2P Presence
+  int audioPort = 44444;
+  int controlPort = 44445;
+  int discoveryPort = 44446;
+  int presencePort = 44447;
+
+  // Puerto de discovery SIEMPRE fijo: el cliente escucha aqui y el Host envia aqui.
+  // No puede cambiar dinamicamente porque el cliente debe saber donde escuchar antes de unirse.
+  static const int _kDiscoveryBroadcastPort = 44446;
 
   RawDatagramSocket? _audioSocket;
   RawDatagramSocket? _discoverySocket;
@@ -19,6 +24,11 @@ class NetworkService {
   Timer? _presenceTimer;
 
   String? _localUserName;
+  String? _hostIp; // Si somos cliente, guardamos la IP del host
+  final List<Socket> _connectedSockets = []; // Sockets TCP activos de clientes
+
+  // Puerto fijo de presencia para evadir problemas de mutacion
+  static const int _kPresencePort = 44447;
 
   // Mapa interno de Peers
   final Map<String, SwarmPeer> _peers = {};
@@ -33,37 +43,35 @@ class NetworkService {
   // Stream para exponer la lista de pares conectados
   final StreamController<List<SwarmPeer>> _peersStreamController = StreamController<List<SwarmPeer>>.broadcast();
   Stream<List<SwarmPeer>> get peersStream => _peersStreamController.stream;
+  
+  // Snapshot actual de peers para inicializar la UI sin perder eventos previos
+  List<SwarmPeer> get currentPeers => _peers.values.toList();
 
   // Activar presencia P2P (Se llama al unirse exitosamente)
   Future<void> startPresence(String userName) async {
     _localUserName = userName;
     
-    // Escuchar presencias en la red
-    _presenceSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, presencePort);
-    _presenceSocket?.broadcastEnabled = true;
-    _presenceSocket?.listen((RawSocketEvent event) {
-      if (event == RawSocketEvent.read) {
-        Datagram? d = _presenceSocket?.receive();
-        if (d != null) {
-          String msg = String.fromCharCodes(d.data);
-          if (msg.startsWith("PEER_PRESENCE:")) {
-            String peerName = msg.split(":")[1];
-            String peerIp = d.address.address;
-            _handlePeerPresence(peerIp, peerName);
-          }
-        }
-      }
-    });
+    // Usamos las conexiones TCP establecidas (Host -> Clientes, Cliente -> Host) 
+    // para enviar Heartbeats garantizados, evadiendo fallos de UDP Unicast/Broadcast.
 
-    // Emitir presencia constante (Heartbeat)
+    // Emitir presencia constante (Heartbeat) via TCP
     _presenceTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
       if (_localUserName != null) {
-        String msg = "PEER_PRESENCE:$_localUserName";
-        _presenceSocket?.send(msg.codeUnits, InternetAddress("255.255.255.255"), presencePort);
-        _presenceSocket?.send(msg.codeUnits, InternetAddress("192.168.43.255"), presencePort);
-        _presenceSocket?.send(msg.codeUnits, InternetAddress("192.168.49.255"), presencePort);
+        String msg = "PEER_PRESENCE:$_localUserName\n";
+        
+        if (_hostIp != null) {
+           // Somos Cliente: enviar presencia al Host via TCP
+           try { _controlClient?.write(msg); } catch (_) {}
+        } else {
+           // Somos Host: enviar presencia a todos los Clientes conectados via TCP
+           for (var socket in List.from(_connectedSockets)) {
+              try { socket.write(msg); } catch (_) {}
+           }
+        }
       }
       _cleanupStalePeers();
+      // Emitir el estado actual de peers en cada ciclo para mantener la UI sincronizada
+      _emitPeers();
     });
   }
 
@@ -119,59 +127,201 @@ class NetworkService {
     }
   }
 
-  // Iniciar la red con rol de Host (Líder del enjambre)
-  Future<void> startAsHost() async {
+  Map<String, int> getActivePorts() {
+    return {
+      'audioPort': audioPort,
+      'controlPort': controlPort,
+      'discoveryPort': discoveryPort,
+      'presencePort': presencePort,
+    };
+  }
+
+  Future<RawDatagramSocket> _bindUdpWithFallback(int preferredPort, {int maxRetries = 5}) async {
+    for (int i = 0; i < maxRetries; i++) {
+      try {
+        return await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          preferredPort + i,
+        );
+      } catch (e) {
+        if (i == maxRetries - 1) rethrow;
+      }
+    }
+    throw SocketException("No se pudo hacer bind al puerto UDP");
+  }
+
+  Future<ServerSocket> _bindTcpWithFallback(int preferredPort, {int maxRetries = 5}) async {
+    for (int i = 0; i < maxRetries; i++) {
+      try {
+        return await ServerSocket.bind(InternetAddress.anyIPv4, preferredPort + i);
+      } catch (e) {
+        if (i == maxRetries - 1) rethrow;
+      }
+    }
+    throw SocketException("No se pudo hacer bind al puerto TCP");
+  }
+
+  // Iniciar la red con rol de Host (Lider del enjambre)
+  Future<void> startAsHost({String? userName}) async {
+    if (userName != null) _localUserName = userName;
     // TCP: Escuchar conexiones de entrada (Handshake)
-    _controlServer = await ServerSocket.bind(InternetAddress.anyIPv4, controlPort);
+    _controlServer = await _bindTcpWithFallback(controlPort);
+    controlPort = _controlServer!.port;
+    
     _controlServer?.listen((Socket clientSocket) {
+      String clientIp = clientSocket.remoteAddress.address;
+      if (!_connectedSockets.contains(clientSocket)) {
+        _connectedSockets.add(clientSocket);
+      }
+      
+      // Buffer para mensajes incompletos (TCP puede fragmentar o concatenar)
+      String _buffer = "";
+      
       clientSocket.listen((List<int> data) {
-        String message = String.fromCharCodes(data);
-        _controlStreamController.add("HOST_RECV: $message");
-        clientSocket.write("ACCEPT");
+        _buffer += String.fromCharCodes(data);
+        
+        // Procesar cada linea completa separada por \n
+        List<String> lines = _buffer.split("\n");
+        _buffer = lines.removeLast(); // El ultimo puede estar incompleto
+        
+        for (String message in lines) {
+          if (message.isEmpty) continue;
+          
+          if (message.startsWith("PEER_PRESENCE:")) {
+              String peerName = message.split(":")[1];
+              _handlePeerPresence(clientIp, peerName);
+              // Relay a los demas clientes (para grupos de 3+ integrantes)
+              for (var socket in List.from(_connectedSockets)) {
+                  if (socket != clientSocket) {
+                     try { socket.write("PEER_PRESENCE_RELAY:$clientIp:$peerName\n"); } catch (_) {}
+                  }
+              }
+          } else if (message == "JOIN_SWARM") {
+              // Confirmar union y enviar presencia del Host inmediatamente
+              try {
+                 clientSocket.write("ACCEPT\n");
+                 if (_localUserName != null) {
+                    clientSocket.write("PEER_PRESENCE:$_localUserName\n");
+                 }
+                 clientSocket.flush();
+              } catch (_) {}
+          } else {
+              _controlStreamController.add("HOST_RECV: $message");
+          }
+        }
+      }, onDone: () {
+         _connectedSockets.remove(clientSocket);
+         // Dejamos que _cleanupStalePeers lo elimine si no se reconecta en 6 segundos
+      }, onError: (e) {
+         _connectedSockets.remove(clientSocket);
       });
     });
 
     // UDP: Escuchar paquetes de Audio
-    _audioSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, audioPort);
+    _audioSocket = await _bindUdpWithFallback(audioPort);
+    audioPort = _audioSocket!.port;
+
     _audioSocket?.listen((RawSocketEvent event) {
       if (event == RawSocketEvent.read) {
         Datagram? datagram = _audioSocket?.receive();
         if (datagram != null) {
-          // Filtrado individual: Solo enviamos al stream si decidimos escuchar a esta IP
           String senderIp = datagram.address.address;
           if (_peers.containsKey(senderIp) && _peers[senderIp]!.canHear == false) {
-             return; // Ignoramos a este usuario
+             return; 
           }
+          
+          // REBOTE DE AUDIO (RELAY): Para evadir el AP Isolation, el Host reenvia
+          // el paquete de audio a todos los demas clientes del enjambre.
+          final activeIps = _connectedSockets.map((s) => s.remoteAddress.address).toSet();
+          for (String clientIp in activeIps) {
+             if (clientIp != senderIp) {
+                 _audioSocket?.send(datagram.data, InternetAddress(clientIp), audioPort);
+             }
+          }
+
           _audioStreamController.add(datagram.data);
         }
       }
     });
 
-    // UDP Discovery: Emitir presencia BIKESQUAD_HOST_HERE por Broadcast
+    // UDP Discovery: El Host emite su presencia en el puerto de discovery fijo.
+    // Se usa un socket separado en puerto efimero para ENVIAR (no para recibir).
     _discoverySocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
     _discoverySocket?.broadcastEnabled = true;
     
     _discoveryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       const String msg = "BIKESQUAD_HOST_HERE";
-      _discoverySocket?.send(msg.codeUnits, InternetAddress("255.255.255.255"), discoveryPort);
-      _discoverySocket?.send(msg.codeUnits, InternetAddress("192.168.43.255"), discoveryPort);
-      _discoverySocket?.send(msg.codeUnits, InternetAddress("192.168.49.255"), discoveryPort);
+      // Enviar siempre al puerto de discovery FIJO para que los clientes puedan escuchar ahi
+      _discoverySocket?.send(msg.codeUnits, InternetAddress("255.255.255.255"), _kDiscoveryBroadcastPort);
+      _discoverySocket?.send(msg.codeUnits, InternetAddress("192.168.43.255"), _kDiscoveryBroadcastPort);
+      _discoverySocket?.send(msg.codeUnits, InternetAddress("192.168.49.255"), _kDiscoveryBroadcastPort);
+      _discoverySocket?.send(msg.codeUnits, InternetAddress("172.20.10.255"), _kDiscoveryBroadcastPort);
     });
   }
 
   // Descubrir y Unirse (Cliente)
-  Future<void> discoverAndJoin() async {
-    Completer<String> completer = Completer<String>();
-    RawDatagramSocket listener = await RawDatagramSocket.bind(InternetAddress.anyIPv4, discoveryPort);
+  Future<void> discoverAndJoin({String? hostIps, String? userName, Function(String step)? onProgress}) async {
+    if (userName != null) _localUserName = userName; // Asignar antes del handshake
+    if (hostIps != null) _hostIp = hostIps; // Guardamos temporalmente para la lista de prueba
+    onProgress?.call("discovery");
     
-    Timer timeout = Timer(const Duration(seconds: 10), () {
-       if (!completer.isCompleted) {
+    // El cliente DEBE escuchar en el puerto fijo de discovery (44446)
+    // para recibir los broadcasts que el Host envia a ese puerto.
+    RawDatagramSocket listener = await _bindUdpWithFallback(_kDiscoveryBroadcastPort, maxRetries: 3);
+
+    Completer<String> ipCompleter = Completer<String>();
+
+    // 1. Preparar la lista de IPs candidatas ANTES de crear el timer
+    final List<String> commonGateways = ["192.168.43.1", "192.168.49.1", "192.168.1.1"];
+    
+    // Anadir IPs explicitas recibidas del Host via QR
+    if (_hostIp != null && _hostIp!.isNotEmpty) {
+       for (String ip in _hostIp!.split(",")) {
+          if (!commonGateways.contains(ip)) {
+             commonGateways.add(ip);
+          }
+       }
+    }
+    
+    // Extraer el verdadero Gateway IP
+    try {
+      final gatewayIp = await NetworkInfo().getWifiGatewayIP();
+      if (gatewayIp != null && gatewayIp.isNotEmpty && gatewayIp != "0.0.0.0") {
+         if (!commonGateways.contains(gatewayIp)) {
+            commonGateways.insert(0, gatewayIp);
+         }
+      }
+    } catch (_) {}
+    
+    // Extraccion dinamica: Los hotspots Android siempre asignan .1 al creador.
+    try {
+      final interfaces = await NetworkInterface.list();
+      for (var iface in interfaces) {
+        for (var addr in iface.addresses) {
+           if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+              String ipStr = addr.address;
+              if (ipStr.startsWith("192.") || ipStr.startsWith("10.") || ipStr.startsWith("172.")) {
+                 List<String> parts = ipStr.split(".");
+                 parts[3] = "1";
+                 String gatewayIp = parts.join(".");
+                 if (!commonGateways.contains(gatewayIp)) {
+                    commonGateways.add(gatewayIp);
+                 }
+              }
+           }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Timer global de timeout (ahora commonGateways ya esta poblada)
+    Timer timeout = Timer(const Duration(seconds: 20), () {
+       if (!ipCompleter.isCompleted) {
          listener.close();
-         completer.completeError("No se encontró ningún Host activo en la red.");
+         ipCompleter.completeError("Timeout TCP 20s. IPs probadas: ${commonGateways.join(', ')}. Puerto: $controlPort");
        }
     });
 
-    // 1. Método A: UDP Broadcast (Escuchar "BIKESQUAD_HOST_HERE")
+    // 3. Metodo A: UDP Broadcast (Escuchar "BIKESQUAD_HOST_HERE")
     listener.listen((RawSocketEvent event) {
       if (event == RawSocketEvent.read) {
         Datagram? d = listener.receive();
@@ -179,44 +329,84 @@ class NetworkService {
           String msg = String.fromCharCodes(d.data);
           if (msg == "BIKESQUAD_HOST_HERE") {
             String hostIp = d.address.address;
-            if (!completer.isCompleted) {
+            if (!ipCompleter.isCompleted) {
                timeout.cancel();
                listener.close();
-               completer.complete(hostIp);
+               ipCompleter.complete(hostIp);
             }
           }
         }
       }
     });
 
-    // 2. Método B: TCP Ping Agresivo al Gateway (Para Android Hotspots estrictos que bloquean UDP)
-    // En el 99% de los casos en Android, el creador del hotspot toma una de estas dos IPs base.
-    final List<String> commonGateways = ["192.168.43.1", "192.168.49.1", "192.168.1.1"];
+    // 4. Metodo B: TCP Ping en rafaga a todas las IPs candidatas
     for (String ip in commonGateways) {
-       Socket.connect(ip, controlPort, timeout: const Duration(seconds: 2)).then((socket) {
-          socket.close(); // Fue un éxito
-          if (!completer.isCompleted) {
+       Socket.connect(ip, controlPort, timeout: const Duration(seconds: 5)).then((socket) {
+          socket.close();
+          if (!ipCompleter.isCompleted) {
              timeout.cancel();
              listener.close();
-             completer.complete(ip);
+             ipCompleter.complete(ip);
           }
        }).catchError((e) { /* Ignorar si falla el puerto en esta ip */ });
     }
 
-    String hostIp = await completer.future;
-    await joinAsClient(hostIp);
+    String hostIp = await ipCompleter.future;
+    await joinAsClient(hostIp, userName: _localUserName, onProgress: onProgress);
   }
 
-  Future<void> joinAsClient(String hostIp) async {
+  Future<void> joinAsClient(String hostIp, {String? userName, Function(String step)? onProgress}) async {
+    _hostIp = hostIp;
+    if (userName != null) _localUserName = userName; // Garantizar nombre disponible antes del ACCEPT
+    onProgress?.call("handshake");
     _controlClient = await Socket.connect(hostIp, controlPort, timeout: const Duration(seconds: 5));
-    _controlClient?.write("JOIN_SWARM");
+    _controlClient?.write("JOIN_SWARM\n");
+    await _controlClient?.flush();
+    
+    // Buffer para mensajes incompletos (TCP puede fragmentar o concatenar)
+    String _clientBuffer = "";
+    
     _controlClient?.listen((List<int> data) {
-      String message = String.fromCharCodes(data);
-      _controlStreamController.add("CLIENT_RECV: $message");
+      _clientBuffer += String.fromCharCodes(data);
+      
+      // Procesar cada linea completa separada por \n
+      List<String> lines = _clientBuffer.split("\n");
+      _clientBuffer = lines.removeLast(); // El ultimo puede estar incompleto
+      
+      for (String message in lines) {
+        if (message.isEmpty) continue;
+        if (message == "ACCEPT") {
+            // Host confirmo la union: enviar presencia inmediatamente
+            if (_localUserName != null) {
+               try { 
+                 _controlClient?.write("PEER_PRESENCE:$_localUserName\n"); 
+                 _controlClient?.flush();
+               } catch (_) {}
+            }
+        } else if (message.startsWith("PEER_PRESENCE:")) {
+           String peerName = message.split(":")[1];
+           _handlePeerPresence(_hostIp!, peerName);
+        } else if (message.startsWith("PEER_PRESENCE_RELAY:")) {
+           List<String> parts = message.split(":");
+           if (parts.length >= 3) {
+              String relayedIp = parts[1];
+              String relayedName = parts[2];
+              _handlePeerPresence(relayedIp, relayedName);
+           }
+        } else {
+           _controlStreamController.add("CLIENT_RECV: $message");
+        }
+      }
+    }, onError: (e) {
+      // Ignorar errores de socket (Broken pipe) sin crashear la app
+    }, onDone: () {
+      // Conexion terminada con el Host
     });
 
     // UDP: Inicializar socket de audio y escuchar
-    _audioSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, audioPort);
+    _audioSocket = await _bindUdpWithFallback(audioPort);
+    audioPort = _audioSocket!.port;
+    
     _audioSocket?.listen((RawSocketEvent event) {
       if (event == RawSocketEvent.read) {
         Datagram? datagram = _audioSocket?.receive();
@@ -236,9 +426,18 @@ class NetworkService {
   void sendAudioPacket(List<int> encryptedPayload, {bool globalMute = false}) {
     if (globalMute) return;
     
-    for (var peer in _peers.values) {
-       if (peer.canSpeakTo) {
-          _audioSocket?.send(encryptedPayload, InternetAddress(peer.ip), audioPort);
+    // Si somos Cliente, solo podemos hablarle al Host (y el Host se encarga del Relay)
+    if (_hostIp != null) {
+       if (_peers.containsKey(_hostIp) && _peers[_hostIp]!.canSpeakTo == false) return;
+       _audioSocket?.send(encryptedPayload, InternetAddress(_hostIp!), audioPort);
+       return;
+    }
+    
+    // Si somos Host, le enviamos nuestro audio a todos los clientes permitidos
+    final activeIps = _connectedSockets.map((s) => s.remoteAddress.address).toSet();
+    for (String clientIp in activeIps) {
+       if (_peers.containsKey(clientIp) && _peers[clientIp]!.canSpeakTo) {
+          _audioSocket?.send(encryptedPayload, InternetAddress(clientIp), audioPort);
        }
     }
   }

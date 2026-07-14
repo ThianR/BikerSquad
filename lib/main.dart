@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:network_info_plus/network_info_plus.dart';
+
 import 'core/models/member.dart';
 import 'core/models/session_config.dart';
 import 'modules/profile/profile_repository.dart';
 import 'core/network/network_service.dart';
 import 'package:wifi_iot/wifi_iot.dart';
 import 'core/services/shared_prefs_service.dart';
+import 'dart:io';
 import 'package:permission_handler/permission_handler.dart';
 import 'modules/session/active_swarm_screen.dart';
+import 'modules/session/permission_flow_screen.dart';
+import 'modules/session/network_diagnostic_screen.dart';
+import 'modules/session/connection_progress_widget.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -113,6 +117,14 @@ class HomeScreen extends StatelessWidget {
             Icons.camera_alt,
             () => Navigator.push(context, MaterialPageRoute(builder: (c) => ScanQRPage(currentProfile: profile))),
           ),
+          SizedBox(height: 24),
+          _buildMenuButton(
+            context,
+            "Diagnosticar Red",
+            "Verifica la compatibilidad P2P de tu dispositivo",
+            Icons.network_check,
+            () => Navigator.push(context, MaterialPageRoute(builder: (c) => NetworkDiagnosticScreen())),
+          ),
         ],
       ),
     );
@@ -161,6 +173,15 @@ class ScanQRPage extends StatefulWidget {
 class _ScanQRPageState extends State<ScanQRPage> {
   final MobileScannerController controller = MobileScannerController();
   bool _isConnecting = false;
+  final ValueNotifier<ConnectionStep> _connectionStep = ValueNotifier(ConnectionStep.wifi);
+  String? _connectionError;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    _connectionStep.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -168,10 +189,11 @@ class _ScanQRPageState extends State<ScanQRPage> {
       appBar: AppBar(title: Text("Escaneando Enjambre")),
       body: Stack(
         children: [
-          MobileScanner(
-            controller: controller,
-            onDetect: _onDetect,
-          ),
+          if (!_isConnecting)
+            MobileScanner(
+              controller: controller,
+              onDetect: _onDetect,
+            ),
           if (!_isConnecting)
             Center(
               child: Container(
@@ -186,17 +208,9 @@ class _ScanQRPageState extends State<ScanQRPage> {
           if (_isConnecting)
             Container(
               color: Colors.black87,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: Colors.orange),
-                    SizedBox(height: 24),
-                    Text("Estableciendo conexión...", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                    SizedBox(height: 8),
-                    Text("Buscando enjambre en la red", style: TextStyle(color: Colors.white70)),
-                  ],
-                ),
+              child: ConnectionProgressWidget(
+                currentStep: _connectionStep,
+                errorMessage: _connectionError,
               ),
             ),
         ],
@@ -209,97 +223,184 @@ class _ScanQRPageState extends State<ScanQRPage> {
     if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
       final String code = barcodes.first.rawValue!;
 
-      // Solicitar permisos críticos para Android 13+
-      Map<Permission, PermissionStatus> statuses = await [
-        Permission.camera,
-        Permission.location,
-        Permission.nearbyWifiDevices,
-      ].request();
+      controller.stop();
+      
+      bool granted = await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (c) => PermissionFlowScreen(
+          requiredPermissions: [Permission.camera, Permission.location, Permission.nearbyWifiDevices, Permission.microphone],
+        ))
+      ) ?? false;
 
-      if (statuses[Permission.camera]!.isGranted && 
-          statuses[Permission.location]!.isGranted && 
-          statuses[Permission.nearbyWifiDevices]!.isGranted) {
-        setState(() => _isConnecting = true);
-        controller.stop();
-        final NetworkService _networkService = NetworkService();
-        try {
-          SessionConfig config = SessionConfig.fromQrString(code);
-          String ssid = config.ssid;
-          String pass = config.password;
+      if (!granted) {
+        controller.start();
+        return;
+      }
 
-          if (statuses[Permission.location]!.isGranted &&
-              statuses[Permission.nearbyWifiDevices]!.isGranted) {
-            
-            // No forzar abrir ajustes. Solo preparar el WiFi si el SO lo permite en background.
-            await WiFiForIoTPlugin.setEnabled(true);
-            await Future.delayed(const Duration(milliseconds: 500));
+      SessionConfig config;
+      try {
+        config = SessionConfig.fromQrString(code);
+      } catch (e) {
+        if (mounted) setState(() => _connectionError = "El codigo QR no es valido para BikeSquad.");
+        return;
+      }
 
-            // Comprobar si YA estamos conectados al Hotspot manualmente por el usuario.
-            String? currentSSID = await WiFiForIoTPlugin.getSSID();
-            currentSSID = currentSSID?.replaceAll('"', ''); // Android sometimes adds quotes
+      setState(() {
+        _isConnecting = true;
+        _connectionError = null;
+        _connectionStep.value = ConnectionStep.wifi;
+      });
 
-            bool connected = (currentSSID == ssid);
+      // --- PASO 1: Verificar si ya estamos en la red del Hotspot ---
+      bool enRedCorrecta = await _verificarConexionHotspot(config.ssid);
 
-            // Si no estamos conectados, intentar forzar la conexion (falla en algunos Android 14+).
-            if (!connected) {
-              connected = await WiFiForIoTPlugin.connect(
-                ssid,
-                password: pass,
-                security: NetworkSecurity.WPA,
-                joinOnce: false,
-                withInternet: false,
-              );
-            }
+      if (!enRedCorrecta) {
+        // Intentar conexion automatica (funciona en Android 9 y anteriores)
+        await WiFiForIoTPlugin.connect(
+          config.ssid,
+          password: config.password,
+          security: NetworkSecurity.WPA,
+          joinOnce: false,
+          withInternet: false,
+        );
+        await Future.delayed(const Duration(seconds: 3));
+        enRedCorrecta = await _verificarConexionHotspot(config.ssid);
+      }
 
-            if (connected) {
-              await Future.delayed(const Duration(seconds: 2));
-            } else {
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Intentando acceso de rescate a la red...")));
-            }
+      // Si sigue sin estar conectado, pedimos al usuario que lo haga manualmente
+      if (!enRedCorrecta) {
+        bool continuar = await _mostrarDialogoConexionManual(config.ssid) ?? false;
+        if (!continuar) {
+          if (mounted) setState(() { _isConnecting = false; _connectionError = null; });
+          controller.start();
+          return;
+        }
+        // Verificacion final tras confirmacion del usuario
+        enRedCorrecta = await _verificarConexionHotspot(config.ssid);
+        if (!enRedCorrecta) {
+          if (mounted) setState(() => _connectionError = "Aun no se detecta conexion al Hotspot '${config.ssid}'.\nVerifica que tu WiFi este conectado a esa red.");
+          return;
+        }
+      }
 
-            // [EXTREMADAMENTE CRÍTICO] Forzar que Android use el Wi-Fi para Sockets incluso si no hay internet!
-            // Si no se hace, Android rutea todo el UDP/TCP a Datos Móviles y nunca se encontrarán.
-            await WiFiForIoTPlugin.forceWifiUsage(true);
+      // CRITICO: En Android 10+, aunque estemos conectados al Hotspot,
+      // el sistema operativo sigue enrutando el trafico TCP por datos moviles (LTE).
+      // Forzamos que TODO el trafico de red pase por la interfaz WiFi del Hotspot.
+      try {
+        await WiFiForIoTPlugin.forceWifiUsage(true);
+      } catch (_) {}
+      // Pequena espera para que Android complete el cambio de ruta de red
+      await Future.delayed(const Duration(milliseconds: 500));
 
-            // Pase lo que pase, intentamos descubrir al Host. Si conecto (o ya lo estaba), esto funcionará.
-            try {
-               await _networkService.discoverAndJoin();
-               Navigator.pushReplacement(
-                 context,
-                 MaterialPageRoute(builder: (context) => ActiveSwarmScreen(networkService: _networkService, currentProfile: widget.currentProfile, config: config))
-               );
-            } catch (e) {
-               if (mounted) {
-                 setState(() => _isConnecting = false);
-                 await WiFiForIoTPlugin.forceWifiUsage(false); // Limpiar flag
-                 _showError("No se detectó el enjambre en la red.");
-                 controller.start();
-               }
-            }
-          }
-        } catch (e) {
-          if (mounted) {
-            setState(() => _isConnecting = false);
-            await WiFiForIoTPlugin.forceWifiUsage(false);
-            _showError("Error al procesar QR: $e");
-            controller.start();
+      // --- PASO 2: Descubrimiento del Host en la red local ---
+      _connectionStep.value = ConnectionStep.discovery;
+      final NetworkService networkService = NetworkService();
+      // Propagar los puertos del QR al servicio si el host los publicó
+      if (config.controlPort != null) networkService.controlPort = config.controlPort!;
+      if (config.audioPort != null) networkService.audioPort = config.audioPort!;
+      if (config.discoveryPort != null) networkService.discoveryPort = config.discoveryPort!;
+
+      String? lastSocketError;
+      try {
+        // Si el Host nos envio sus IPs en el QR, probamos conectarnos directamente a ellas
+        bool connectedDirectly = false;
+        if (config.hostIp != null && config.hostIp!.isNotEmpty) {
+          List<String> targetIps = config.hostIp!.split(",");
+          for (String ip in targetIps) {
+             try {
+                await networkService.joinAsClient(
+                  ip,
+                  userName: widget.currentProfile.name,
+                  onProgress: (step) {
+                    if (!mounted) return;
+                    if (step == "handshake") _connectionStep.value = ConnectionStep.handshake;
+                    if (step == "done") _connectionStep.value = ConnectionStep.done;
+                  }
+                );
+                connectedDirectly = true;
+                break; // Conexión exitosa, salir del loop
+             } catch (e) {
+                lastSocketError = e.toString();
+             }
           }
         }
-      } else {
-        _showError("Se necesitan permisos de Cámara, Ubicación y Dispositivos Cercanos.");
+        
+        // Si no pudimos conectar directo (o el QR no tenía IPs), caemos en discoverAndJoin
+        if (!connectedDirectly) {
+           await networkService.discoverAndJoin(
+             hostIps: config.hostIp,
+             userName: widget.currentProfile.name,
+             onProgress: (step) {
+               if (!mounted) return;
+               if (step == "discovery") _connectionStep.value = ConnectionStep.discovery;
+               if (step == "handshake") _connectionStep.value = ConnectionStep.handshake;
+               if (step == "done") _connectionStep.value = ConnectionStep.done;
+             }
+           );
+        }
+        if (mounted) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (context) => ActiveSwarmScreen(networkService: networkService, currentProfile: widget.currentProfile, config: config))
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+             _connectionError = "Error: ${e.toString()}";
+             if (lastSocketError != null) {
+                _connectionError = "${_connectionError!}\nDetalle TCP: $lastSocketError";
+             }
+          });
+        }
       }
     }
   }
 
-  void _showError(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  // Verifica si el dispositivo tiene la interfaz WiFi activa (wlan0).
+  // Esto es confiable aunque Android mantenga LTE activo en paralelo.
+  Future<bool> _verificarConexionHotspot(String ssidEsperado) async {
+    try {
+      final interfaces = await NetworkInterface.list(includeLoopback: false);
+      for (var iface in interfaces) {
+        // En Android, la interfaz WiFi siempre se llama "wlan0" o similar
+        if (iface.name.toLowerCase().contains('wlan') || iface.name.toLowerCase().contains('wifi')) {
+          for (var addr in iface.addresses) {
+            if (addr.type == InternetAddressType.IPv4) {
+              return true; // Interfaz WiFi activa con IP asignada
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
+  Future<bool?> _mostrarDialogoConexionManual(String ssid) {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        backgroundColor: Colors.grey[900],
+        title: Text("Conexion Manual Requerida", style: TextStyle(color: Colors.orange)),
+        content: Text(
+          "No se pudo conectar automaticamente al Hotspot.\n\nPor favor, ve a los Ajustes de WiFi de tu telefono y conectate manualmente a:\n\nRed: $ssid\n\nLuego regresa aqui y presiona 'YA CONECTADO'.",
+          style: TextStyle(color: Colors.white),
+        ),
+        actions: [
+          TextButton(
+            child: Text("CANCELAR", style: TextStyle(color: Colors.white54)),
+            onPressed: () => Navigator.pop(c, false),
+          ),
+          TextButton(
+            child: Text("YA CONECTADO", style: TextStyle(color: Colors.orange)),
+            onPressed: () => Navigator.pop(c, true),
+          ),
+        ],
+      ),
+    );
   }
+
 }
 
 class CreateSwarmScreen extends StatefulWidget {
@@ -333,60 +434,137 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
   }
 
   void _generateSwarm() async {
-    // 1. Pedir permisos
-    Map<Permission, PermissionStatus> statuses = await [
-      Permission.location,
-    ].request();
+    bool granted = await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (c) => PermissionFlowScreen(
+        requiredPermissions: [Permission.location],
+      ))
+    ) ?? false;
 
-    if (statuses[Permission.location]!.isGranted) {
-      // 2. Notificar al usuario sobre el Hotspot manual
-      _showHotspotDialog();
+    if (!granted) return;
 
-      // 2. Guardar para la próxima vez
-      await _prefs.saveHotspotCredentials(_ssidController.text, _passController.text);
+    bool hotspotActive = await _showHotspotDialog();
+    if (!hotspotActive) return;
 
-      setState(() {
-        config = SessionConfig(
-          ssid: _ssidController.text,
-          password: _passController.text,
-          encryptionKey: "A" * 32,
-          swarmId: "Swarm_${DateTime.now().millisecondsSinceEpoch}",
-        );
-      });
+    await _prefs.saveHotspotCredentials(_ssidController.text, _passController.text);
 
-      // 3. Iniciar Servidor de BikeSquad
-      await _networkService.startAsHost();
-      
-      // Pasar a ActiveSwarmScreen, que tomara control de _networkService y sus recursos.
-      Navigator.pushReplacement(
+    // Iniciar Servidor de BikeSquad
+    await _networkService.startAsHost(userName: widget.currentProfile.name);
+    
+    final ports = _networkService.getActivePorts();
+
+    // Recolectar TODAS las IPs posibles del Host para ponerlas en el QR
+    // Así el cliente las prueba todas en ráfaga (TCP Ping)
+    List<String> allIps = [];
+    try {
+      final interfaces = await NetworkInterface.list(includeLoopback: false);
+      for (var iface in interfaces) {
+         for (var addr in iface.addresses) {
+            if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+               String ipStr = addr.address;
+               if (ipStr.startsWith('192.') || ipStr.startsWith('10.') || ipStr.startsWith('172.')) {
+                  allIps.add(ipStr);
+               }
+            }
+         }
+      }
+    } catch (_) {}
+    setState(() {
+      config = SessionConfig(
+        ssid: _ssidController.text,
+        password: _passController.text,
+        encryptionKey: "A" * 32,
+        swarmId: "Swarm_${DateTime.now().millisecondsSinceEpoch}",
+        audioPort: ports['audioPort'] ?? 44444,
+        controlPort: ports['controlPort'] ?? 44445,
+        discoveryPort: ports['discoveryPort'] ?? 44446,
+        presencePort: ports['presencePort'] ?? 44447,
+        hostIp: allIps.isNotEmpty ? allIps.join(",") : null,
+      );
+    });
+    
+    if (mounted && config != null) {
+      Navigator.push(
         context,
         MaterialPageRoute(builder: (context) => ActiveSwarmScreen(networkService: _networkService, currentProfile: widget.currentProfile, config: config!))
       );
     }
   }
 
-  void _showHotspotDialog() {
-    showDialog(
+  Future<bool> _showHotspotDialog() async {
+    bool isChecking = false;
+    String errorMsg = "";
+
+    return await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: Text("Paso Importante"),
-        content: Text("Por favor, asegúrate de activar tu 'Hotspot' o 'Punto de Acceso' manualmente con estos datos:\n\nSSID: ${_ssidController.text}\nPassword: ${_passController.text}"),
-        actions: [
-          TextButton(
-            child: Text("ABRIR AJUSTES"),
-            onPressed: () {
-              // Intent directo a la configuración de Hotspot en la mayoría de Android
-              WiFiForIoTPlugin.setEnabled(true); 
-              Navigator.pop(c);
-            },
-          ),
-          TextButton(
-            child: Text("YA LO ACTIVÉ"),
-            onPressed: () => Navigator.pop(c),
-          )
-        ],
+      barrierDismissible: false,
+      builder: (c) => StatefulBuilder(
+        builder: (context, setModalState) {
+          return AlertDialog(
+            backgroundColor: Colors.grey[900],
+            title: Text("Paso Importante", style: TextStyle(color: Colors.orange)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text("Por favor, baja la barra de notificaciones y enciende tu 'Hotspot' o 'Punto de Acceso' con estos datos:\n\nSSID: ${_ssidController.text}\nPassword: ${_passController.text}", style: TextStyle(color: Colors.white)),
+                if (isChecking) ...[
+                  SizedBox(height: 16),
+                  CircularProgressIndicator(color: Colors.orange),
+                ],
+                if (errorMsg.isNotEmpty) ...[
+                  SizedBox(height: 16),
+                  Text(errorMsg, style: TextStyle(color: Colors.red)),
+                ]
+              ],
+            ),
+            actions: [
+              TextButton(
+                child: Text("CANCELAR", style: TextStyle(color: Colors.white54)),
+                onPressed: () {
+                  Navigator.pop(c, false);
+                },
+              ),
+              TextButton(
+                child: Text("YA LO ACTIVÉ"),
+                onPressed: isChecking ? null : () async {
+                  setModalState(() {
+                    isChecking = true;
+                    errorMsg = "";
+                  });
+                  
+                  bool active = await _verifyHotspotActive();
+                  
+                  if (active) {
+                    Navigator.pop(c, true);
+                  } else {
+                    setModalState(() {
+                      isChecking = false;
+                      errorMsg = "No se detectó un Hotspot activo. Verifica que esté encendido.";
+                    });
+                  }
+                },
+              )
+            ],
+          );
+        }
       )
-    );
+    ) ?? false;
+  }
+
+  Future<bool> _verifyHotspotActive() async {
+    try {
+      final interfaces = await NetworkInterface.list();
+      for (var interface in interfaces) {
+        for (var addr in interface.addresses) {
+          // Buscamos cualquier IP activa asignada al dispositivo que no sea localhost.
+          // Al encender Hotspot, Android asigna una IP al dispositivo en esa red.
+          if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+             return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
   @override
@@ -443,7 +621,14 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
                     data: config!.toQrString(),
                     version: QrVersions.auto,
                     size: 200.0,
-                    foregroundColor: Colors.white,
+                    eyeStyle: const QrEyeStyle(
+                      eyeShape: QrEyeShape.square,
+                      color: Colors.white,
+                    ),
+                    dataModuleStyle: const QrDataModuleStyle(
+                      dataModuleShape: QrDataModuleShape.square,
+                      color: Colors.white,
+                    ),
                     backgroundColor: Colors.black45,
                     padding: EdgeInsets.all(12),
                   ),

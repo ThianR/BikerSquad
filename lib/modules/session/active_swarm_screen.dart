@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import '../../core/network/network_service.dart';
 import '../../core/models/peer.dart';
 import '../../core/models/member.dart';
+import '../../core/audio/audio_engine.dart';
+import 'dart:async';
+import 'package:wifi_iot/wifi_iot.dart';
 
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/models/session_config.dart';
@@ -26,11 +29,46 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
   bool globalMute = false;
   bool globalDeafen = false;
 
+  final AudioEngine _audioEngine = AudioEngine();
+  StreamSubscription? _micSub;
+  StreamSubscription? _networkAudioSub;
+
   @override
   void initState() {
     super.initState();
     // Iniciar P2P Heartbeat
     widget.networkService.startPresence(widget.currentProfile.name);
+    _initAudio();
+  }
+
+  Future<void> _initAudio() async {
+    await _audioEngine.initializeEngine();
+    
+    // Capturar voz del micrófono local (solo cuando habla gracias al VAD) 
+    // y enviarlo por la red (Unicast al Host/Clientes)
+    await _audioEngine.startCapture();
+    _micSub = _audioEngine.encodedAudioStream.listen((audioChunk) {
+      if (!globalMute) {
+        widget.networkService.sendAudioPacket(audioChunk, globalMute: globalMute);
+      }
+    });
+
+    // Recibir voz de la red y reproducirla en el altavoz
+    _networkAudioSub = widget.networkService.audioStream.listen((audioChunk) {
+      if (!globalDeafen) {
+        _audioEngine.playOpusAudio(audioChunk);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _micSub?.cancel();
+    _networkAudioSub?.cancel();
+    _audioEngine.dispose();
+    // Restaurar enrutamiento normal de red (devolver trafico a datos moviles)
+    WiFiForIoTPlugin.forceWifiUsage(false).catchError((_) => false);
+    super.dispose();
   }
 
   void _showPeerSettings(BuildContext context, SwarmPeer peer) {
@@ -53,7 +91,8 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                   SwitchListTile(
                     title: Text("Escuchar a este piloto"),
                     subtitle: Text("Recibir su canal de voz"),
-                    activeColor: Colors.orange, // Mantener o usar ThemeData.
+                    activeTrackColor: Colors.orange.withValues(alpha: 0.5),
+                    activeThumbColor: Colors.orange, // Mantener o usar ThemeData.
                     value: peer.canHear,
                     onChanged: (bool value) {
                       setModalState(() => peer.canHear = value);
@@ -63,7 +102,8 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                   SwitchListTile(
                     title: Text("Hablar a este piloto"),
                     subtitle: Text("Enviar tu voz a su canal"),
-                    activeColor: Colors.orange,
+                    activeTrackColor: Colors.orange.withValues(alpha: 0.5),
+                    activeThumbColor: Colors.orange,
                     value: peer.canSpeakTo,
                     onChanged: (bool value) {
                       setModalState(() => peer.canSpeakTo = value);
@@ -145,11 +185,15 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
         ),
         body: StreamBuilder<List<SwarmPeer>>(
           stream: widget.networkService.peersStream,
+          initialData: widget.networkService.currentPeers,
           builder: (context, snapshot) {
             final peers = snapshot.data ?? [];
-            final otherPeers = peers.where((p) => p.name != widget.currentProfile.name).toList();
+            // Removemos el filtro por nombre estricto para evitar bugs si Google Backup 
+            // sincronizo el mismo perfil (SharedPreferences) en dos telefonos del mismo dueño.
+            // Asi garantizamos que si se reciben los paquetes, siempre se muestren en la UI.
+            final otherPeers = peers;
 
-            // Si somos el único en la red (o el Host esperando), mostramos siempre el QR en el medio
+            // Si somos el único en la red (o el Host esperando y no llega nadie), mostramos siempre el QR
             if (otherPeers.isEmpty) {
               return Center(
                 child: Padding(
