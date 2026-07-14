@@ -164,24 +164,6 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: Text("Enjambre Activo"),
-          actions: [
-            IconButton(
-              icon: Icon(Icons.qr_code),
-              onPressed: _showQRDialog,
-            ),
-            IconButton(
-              icon: Icon(globalMute ? Icons.mic_off : Icons.mic, color: globalMute ? Colors.red : Colors.green),
-              onPressed: () {
-                setState(() => globalMute = !globalMute);
-              },
-            ),
-            IconButton(
-              icon: Icon(globalDeafen ? Icons.headset_off : Icons.headset, color: globalDeafen ? Colors.red : Colors.green),
-              onPressed: () {
-                setState(() => globalDeafen = !globalDeafen);
-              },
-            ),
-          ],
         ),
         body: StreamBuilder<List<SwarmPeer>>(
           stream: widget.networkService.peersStream,
@@ -222,36 +204,162 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
               );
             }
 
-            return ListView.builder(
-              padding: EdgeInsets.all(16),
-              itemCount: otherPeers.length,
-              itemBuilder: (context, index) {
-                final peer = otherPeers[index];
-                return Card(
-                  margin: EdgeInsets.only(bottom: 12),
-                  color: Colors.white10,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  child: ListTile(
-                    contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                    leading: CircleAvatar(
-                      backgroundColor: Colors.orange,
-                      child: Icon(Icons.person, color: Colors.white),
-                    ),
-                    title: Text(peer.name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                    subtitle: Row(
-                      children: [
-                        if (!peer.canHear) Icon(Icons.volume_off, size: 16, color: Colors.red),
-                        if (!peer.canSpeakTo) Icon(Icons.mic_off, size: 16, color: Colors.red),
-                        if (peer.canHear && peer.canSpeakTo) Text("Ajustes por defecto", style: TextStyle(color: Colors.white54)),
-                      ],
-                    ),
-                    trailing: Icon(Icons.settings, color: Colors.white38),
-                    onTap: () => _showPeerSettings(context, peer),
+            return Column(
+              children: [
+                Container(
+                  margin: EdgeInsets.all(16),
+                  padding: EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.white12),
+                    boxShadow: [
+                      BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, 4))
+                    ]
                   ),
-                );
-              },
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          _buildGlobalControl(
+                            icon: (globalMute && globalDeafen) ? Icons.do_not_disturb_on : Icons.check_circle,
+                            color: (globalMute && globalDeafen) ? Colors.redAccent : Colors.greenAccent,
+                            label: "Maestro",
+                            onTap: () {
+                              bool state = !(globalMute && globalDeafen);
+                              setState(() {
+                                globalMute = state;
+                                globalDeafen = state;
+                              });
+                            }
+                          ),
+                          _buildGlobalControl(
+                            icon: globalMute ? Icons.mic_off : Icons.mic,
+                            color: globalMute ? Colors.redAccent : Colors.greenAccent,
+                            label: "Mi Voz",
+                            onTap: () => setState(() => globalMute = !globalMute),
+                          ),
+                          _buildGlobalControl(
+                            icon: globalDeafen ? Icons.headset_off : Icons.headset,
+                            color: globalDeafen ? Colors.redAccent : Colors.greenAccent,
+                            label: "Altavoz",
+                            onTap: () => setState(() => globalDeafen = !globalDeafen),
+                          ),
+                        ]
+                      ),
+                      SizedBox(height: 20),
+                      ElevatedButton.icon(
+                        icon: Icon(Icons.qr_code_scanner, color: Colors.white),
+                        label: Text("Enlazar a otro piloto", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          minimumSize: Size(double.infinity, 54),
+                        ),
+                        onPressed: _showQRDialog,
+                      )
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    itemCount: otherPeers.length,
+                    itemBuilder: (context, index) {
+                      final peer = otherPeers[index];
+                      return Card(
+                        margin: EdgeInsets.only(bottom: 12),
+                        color: Colors.white10,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        child: ListTile(
+                          contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                          leading: CircleAvatar(
+                            backgroundColor: Colors.orange,
+                            child: Icon(Icons.person, color: Colors.white),
+                          ),
+                          title: Text(peer.name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                          subtitle: Row(
+                            children: [
+                              if (!peer.canHear) Icon(Icons.volume_off, size: 16, color: Colors.red),
+                              if (!peer.canSpeakTo) Icon(Icons.mic_off, size: 16, color: Colors.red),
+                              if (peer.canHear && peer.canSpeakTo) Text("Ajustes por defecto", style: TextStyle(color: Colors.white54)),
+                            ],
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Opcion rapida para alternar ambos a la vez
+                              IconButton(
+                                icon: Icon(
+                                  (peer.canHear && peer.canSpeakTo) ? Icons.do_not_disturb_on : Icons.check_circle,
+                                  color: (peer.canHear && peer.canSpeakTo) ? Colors.redAccent : Colors.greenAccent,
+                                ),
+                                tooltip: "Alternar todo",
+                                onPressed: () {
+                                  bool turnOn = !(peer.canHear && peer.canSpeakTo);
+                                  setState(() {
+                                    peer.canHear = turnOn;
+                                    peer.canSpeakTo = turnOn;
+                                  });
+                                  widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                                },
+                              ),
+                              // Opcion para enviar nuestro audio (microfono nuestro hacia él)
+                              IconButton(
+                                icon: Icon(peer.canSpeakTo ? Icons.mic : Icons.mic_off, color: peer.canSpeakTo ? Colors.green : Colors.grey),
+                                tooltip: "Mi micrófono",
+                                onPressed: () {
+                                  setState(() => peer.canSpeakTo = !peer.canSpeakTo);
+                                  widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                                },
+                              ),
+                              // Opcion para escuchar su audio (altavoz nuestro de él)
+                              IconButton(
+                                icon: Icon(peer.canHear ? Icons.headset : Icons.headset_off, color: peer.canHear ? Colors.green : Colors.grey),
+                                tooltip: "Escucharlo",
+                                onPressed: () {
+                                  setState(() => peer.canHear = !peer.canHear);
+                                  widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                                },
+                              ),
+                            ],
+                          ),
+                          onTap: () => _showPeerSettings(context, peer),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGlobalControl({required IconData icon, required Color color, required String label, required VoidCallback onTap}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+        child: Column(
+          children: [
+            Container(
+              padding: EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: color.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: color, size: 28),
+            ),
+            SizedBox(height: 8),
+            Text(label, style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+          ],
         ),
       ),
     );
