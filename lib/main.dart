@@ -13,10 +13,12 @@ import 'package:permission_handler/permission_handler.dart';
 import 'modules/session/active_swarm_screen.dart';
 import 'modules/session/permission_flow_screen.dart';
 import 'modules/session/network_diagnostic_screen.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'modules/session/connection_progress_widget.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterForegroundTask.initCommunicationPort();
   ProfileRepository repo = ProfileRepository();
   Member prof = await repo.getLocalProfile();
   runApp(BikeSquadApp(profile: prof));

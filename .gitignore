@@ -37,6 +37,7 @@ build_locked_*/
 .classpath
 .project
 .settings/
+/sesiones/  
 
 # OS
 .DS_Store

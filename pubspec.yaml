@@ -36,6 +36,9 @@ dependencies:
   record: ^6.2.1
   opus_dart: ^3.0.1
   sound_stream: ^0.4.2
+  flutter_foreground_task: ^9.2.2
+  wakelock_plus: ^1.6.1
+  audio_session: ^0.2.4
 
 dev_dependencies:
   flutter_test:
