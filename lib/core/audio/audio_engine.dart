@@ -2,19 +2,16 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:sound_stream/sound_stream.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 // Estados observables del microfono para la UI
 enum MicStatus { active, lost, reconnecting }
 
-// Motor de Audio con captura nativa propia (sin plugin record).
-// Usa un MethodChannel/EventChannel nativo que graba con AudioSource.MIC
-// directamente, sin solicitar foco de audio, para no pausar Spotify/YouTube.
+// Motor de Audio con captura y reproducción nativa.
+// Usa un MethodChannel/EventChannel nativo para no solicitar foco de audio
+// y así no pausar Spotify/YouTube.
 class AudioEngine {
-  final PlayerStream _player = PlayerStream();
-
   // Canales nativos para la captura de audio
   static const _captureMethod = MethodChannel('com.thianr.bikersquad/audio_capture');
   static const _captureStream = EventChannel('com.thianr.bikersquad/audio_capture_stream');
@@ -25,7 +22,7 @@ class AudioEngine {
 
   StreamSubscription? _nativeAudioSub;
 
-  final double _vadThreshold = 300.0;
+  final double _vadThreshold = 80.0;
   bool _isEngineReady = false;
   double _intercomVolume = 1.0;
   
@@ -88,8 +85,7 @@ class AudioEngine {
       }
     });
 
-    await _player.initialize();
-    await _player.start();
+    await _captureMethod.invokeMethod('initPlayer');
     _isEngineReady = true;
   }
 
@@ -210,7 +206,11 @@ class AudioEngine {
     }
     
     final pcmData = Uint8List.fromList(scaledBytes);
-    _player.writeChunk(pcmData);
+    try {
+      await _captureMethod.invokeMethod('playChunk', {'pcmData': pcmData});
+    } catch (e) {
+      print('[AudioEngine] Error reproduciendo chunk de audio: $e');
+    }
   }
 
   bool _isVoiceActive(Uint8List pcmData) {
@@ -231,7 +231,7 @@ class AudioEngine {
     _isIntentionalStop = true;
     _heartbeatTimer?.cancel();
     stopCapture();
-    _player.stop();
+    try { _captureMethod.invokeMethod('stopPlayer'); } catch (_) {}
     _interruptionSub?.cancel();
     _microphoneController.close();
     micStatusNotifier.dispose();

@@ -436,7 +436,7 @@ class NetworkService {
     // Si somos Host, le enviamos nuestro audio a todos los clientes permitidos
     final activeIps = _connectedSockets.map((s) => s.remoteAddress.address).toSet();
     for (String clientIp in activeIps) {
-       if (_peers.containsKey(clientIp) && _peers[clientIp]!.canSpeakTo) {
+       if (!_peers.containsKey(clientIp) || _peers[clientIp]!.canSpeakTo) {
           _audioSocket?.send(encryptedPayload, InternetAddress(clientIp), audioPort);
        }
     }
