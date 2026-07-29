@@ -195,28 +195,52 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                 children: [
                   Text("Piloto: ${peer.name}", style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.orange)),
                   Text("IP: ${peer.ip}", style: TextStyle(color: Colors.white54)),
-                  SizedBox(height: 24),
-                  SwitchListTile(
-                    title: Text("Escuchar a este piloto"),
-                    subtitle: Text("Recibir su canal de voz"),
-                    activeTrackColor: Colors.orange.withValues(alpha: 0.5),
-                    activeThumbColor: Colors.orange, // Mantener o usar ThemeData.
-                    value: peer.canHear,
-                    onChanged: (bool value) {
-                      setModalState(() => peer.canHear = value);
-                      widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
-                    },
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildActionCard(
+                          icon: peer.canHear ? Icons.headset : Icons.headset_off,
+                          isActive: peer.canHear,
+                          label: "Escucharlo",
+                          onTap: () {
+                            setModalState(() => peer.canHear = !peer.canHear);
+                            setState(() {}); // Actualiza la lista de fondo
+                            widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                          }
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: _buildActionCard(
+                          icon: peer.canSpeakTo ? Icons.mic : Icons.mic_off,
+                          isActive: peer.canSpeakTo,
+                          label: "Mi micrófono",
+                          onTap: () {
+                            setModalState(() => peer.canSpeakTo = !peer.canSpeakTo);
+                            setState(() {});
+                            widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                          }
+                        ),
+                      ),
+                    ]
                   ),
-                  SwitchListTile(
-                    title: Text("Hablar a este piloto"),
-                    subtitle: Text("Enviar tu voz a su canal"),
-                    activeTrackColor: Colors.orange.withValues(alpha: 0.5),
-                    activeThumbColor: Colors.orange,
-                    value: peer.canSpeakTo,
-                    onChanged: (bool value) {
-                      setModalState(() => peer.canSpeakTo = value);
-                      widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
-                    },
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: _buildActionCard(
+                      icon: (peer.canHear && peer.canSpeakTo) ? Icons.do_not_disturb_on : Icons.check_circle,
+                      isActive: !(peer.canHear && peer.canSpeakTo),
+                      label: (peer.canHear && peer.canSpeakTo) ? "Silenciar Todo" : "Activar Todo",
+                      onTap: () {
+                        bool turnOn = !(peer.canHear && peer.canSpeakTo);
+                        setModalState(() {
+                          peer.canHear = turnOn;
+                          peer.canSpeakTo = turnOn;
+                        });
+                        setState(() {});
+                        widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
+                      }
+                    ),
                   ),
                 ],
               ),
@@ -313,15 +337,39 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
         }
       },
       child: Scaffold(
+        backgroundColor: const Color(0xFF121212),
         appBar: AppBar(
-          title: Text("Enjambre Activo"),
-          actions: [
-            IconButton(
-              icon: Icon(Icons.power_settings_new, color: Colors.redAccent),
-              tooltip: "Salir de la app",
-              onPressed: _closeApplication,
-            )
-          ],
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          title: const Text("Enjambre Activo", style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onLongPress: _closeApplication,
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.redAccent.withOpacity(0.3)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.power_settings_new_rounded, color: Colors.redAccent, size: 28),
+                      const SizedBox(width: 12),
+                      const Text("Mantener presionado para desconectar", style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 15)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
         body: Stack(
           children: [
@@ -339,19 +387,22 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          CircularProgressIndicator(color: Colors.orange),
-                          SizedBox(height: 24),
-                          Text("Esperando compañeros...", textAlign: TextAlign.center, style: TextStyle(color: Colors.orange, fontSize: 18, fontWeight: FontWeight.bold)),
-                          SizedBox(height: 12),
-                          Text("Pide a un compañero que escanee este código.", textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
-                          SizedBox(height: 24),
+                          const CircularProgressIndicator(color: Colors.orangeAccent),
+                          const SizedBox(height: 32),
+                          const Text("Esperando compañeros...", textAlign: TextAlign.center, style: TextStyle(color: Colors.orangeAccent, fontSize: 24, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 12),
+                          const Text("Pide a un compañero que escanee este código para unirse a tu enjambre.", textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, fontSize: 16)),
+                          const SizedBox(height: 32),
                           Container(
-                            padding: EdgeInsets.all(12),
-                            color: Colors.white,
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(24),
+                            ),
                             child: QrImageView(
                               data: widget.config.toQrString(),
                               version: QrVersions.auto,
-                              size: 200.0,
+                              size: 220.0,
                             ),
                           ),
                         ],
@@ -363,135 +414,157 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                 return Column(
                   children: [
                     Container(
-                      margin: EdgeInsets.all(16),
-                      padding: EdgeInsets.all(20),
+                      margin: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(24),
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.05),
+                        color: const Color(0xFF1E1E1E),
                         borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: Colors.white12),
+                        border: Border.all(color: Colors.white.withOpacity(0.05)),
                         boxShadow: [
-                          BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, 4))
+                          BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 20, offset: const Offset(0, 10))
                         ]
                       ),
                       child: Column(
                         children: [
                           Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                             children: [
-                              _buildGlobalControl(
-                                icon: (globalMute && globalDeafen) ? Icons.do_not_disturb_on : Icons.check_circle,
-                                color: (globalMute && globalDeafen) ? Colors.redAccent : Colors.greenAccent,
-                                label: "Maestro",
-                                onTap: () {
-                                  bool state = !(globalMute && globalDeafen);
-                                  setState(() {
-                                    globalMute = state;
-                                    globalDeafen = state;
-                                  });
-                                  _updateNotificationState();
-                                }
-                              ),
-                              _buildGlobalControl(
-                                icon: globalMute ? Icons.mic_off : Icons.mic,
-                                color: globalMute ? Colors.redAccent : Colors.greenAccent,
-                                label: "Mi Voz",
-                                onTap: () {
-                                  setState(() => globalMute = !globalMute);
-                                  _updateNotificationState();
-                                },
-                              ),
-                              _buildGlobalControl(
-                                icon: globalDeafen ? Icons.headset_off : Icons.headset,
-                                color: globalDeafen ? Colors.redAccent : Colors.greenAccent,
-                                label: "Altavoz",
-                                onTap: () => setState(() => globalDeafen = !globalDeafen),
-                              ),
-                            ]
-                          ),
-                          SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Icon(Icons.volume_down, color: Colors.white54),
                               Expanded(
-                                child: Slider(
-                                  value: _currentVolume,
-                                  min: 0.0,
-                                  max: 2.0,
-                                  activeColor: Colors.orange,
-                                  inactiveColor: Colors.white24,
-                                  onChanged: (val) {
-                                    setState(() => _currentVolume = val);
-                                    _audioEngine.setVolume(val);
+                                child: _buildActionCard(
+                                  icon: (globalMute && globalDeafen) ? Icons.do_not_disturb_on : Icons.check_circle,
+                                  isActive: !(globalMute && globalDeafen),
+                                  label: "Maestro",
+                                  onTap: () {
+                                    bool state = !(globalMute && globalDeafen);
+                                    setState(() {
+                                      globalMute = state;
+                                      globalDeafen = state;
+                                    });
+                                    _updateNotificationState();
+                                  }
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _buildActionCard(
+                                  icon: globalMute ? Icons.mic_off : Icons.mic,
+                                  isActive: !globalMute,
+                                  label: "Mi Voz",
+                                  onTap: () {
+                                    setState(() => globalMute = !globalMute);
+                                    _updateNotificationState();
                                   },
                                 ),
                               ),
-                              Icon(Icons.volume_up, color: Colors.white54),
-                            ],
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _buildActionCard(
+                                  icon: globalDeafen ? Icons.headset_off : Icons.headset,
+                                  isActive: !globalDeafen,
+                                  label: "Altavoz",
+                                  onTap: () => setState(() => globalDeafen = !globalDeafen),
+                                ),
+                              ),
+                            ]
                           ),
-                          SizedBox(height: 12),
-                          // Toggle para compartir audio de otras apps (Spotify, YouTube, etc.)
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              children: [
+                                _buildVolumeBtn(Icons.remove, () {
+                                  double newVol = (_currentVolume - 0.2).clamp(0.0, 2.0);
+                                  setState(() => _currentVolume = newVol);
+                                  _audioEngine.setVolume(newVol);
+                                }),
+                                Expanded(
+                                  child: Center(
+                                    child: Text(
+                                      "Volumen ${(_currentVolume * 100).round()}%",
+                                      style: const TextStyle(color: Colors.white70, fontSize: 16, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                ),
+                                _buildVolumeBtn(Icons.add, () {
+                                  double newVol = (_currentVolume + 0.2).clamp(0.0, 2.0);
+                                  setState(() => _currentVolume = newVol);
+                                  _audioEngine.setVolume(newVol);
+                                }),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
                           ValueListenableBuilder<bool>(
                             valueListenable: _audioEngine.shareAudioNotifier,
                             builder: (context, shareAudio, _) {
-                              return Container(
-                                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: shareAudio ? Colors.orange.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.05),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: shareAudio ? Colors.orange.withValues(alpha: 0.4) : Colors.white12,
+                              return InkWell(
+                                onTap: () => _audioEngine.setShareAudio(!shareAudio),
+                                borderRadius: BorderRadius.circular(16),
+                                child: Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: shareAudio ? Colors.orange.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.05),
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(
+                                      color: shareAudio ? Colors.orange.withValues(alpha: 0.4) : Colors.white12,
+                                    ),
                                   ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      shareAudio ? Icons.music_note : Icons.mic,
-                                      color: shareAudio ? Colors.orange : Colors.white54,
-                                      size: 20,
-                                    ),
-                                    SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            shareAudio ? "Compartiendo Audio" : "Solo mi voz",
-                                            style: TextStyle(
-                                              color: shareAudio ? Colors.orange : Colors.white70,
-                                              fontWeight: FontWeight.w600,
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                          Text(
-                                            shareAudio
-                                                ? "No se pausará la música (Calidad de llamada)"
-                                                : "Pausa reproductores para transmitir voz nítida",
-                                            style: TextStyle(color: Colors.white38, fontSize: 11),
-                                          ),
-                                        ],
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: shareAudio ? Colors.orange.withValues(alpha: 0.2) : Colors.white10,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          shareAudio ? Icons.music_note : Icons.mic,
+                                          color: shareAudio ? Colors.orange : Colors.white54,
+                                          size: 28,
+                                        ),
                                       ),
-                                    ),
-                                    Switch(
-                                      value: shareAudio,
-                                      activeThumbColor: Colors.orange,
-                                      activeTrackColor: Colors.orange.withValues(alpha: 0.4),
-                                      onChanged: (val) => _audioEngine.setShareAudio(val),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              shareAudio ? "Compartiendo Audio" : "Solo mi voz",
+                                              style: TextStyle(
+                                                color: shareAudio ? Colors.orange : Colors.white,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 16,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              shareAudio
+                                                  ? "Modo llamada: no se pausa la música"
+                                                  : "Modo nítido: pausa la música al hablar",
+                                              style: const TextStyle(color: Colors.white54, fontSize: 13),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               );
                             },
                           ),
-                          SizedBox(height: 12),
+                          const SizedBox(height: 16),
                           ElevatedButton.icon(
-                            icon: Icon(Icons.qr_code_scanner, color: Colors.white),
-                            label: Text("Enlazar a otro piloto", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                            icon: const Icon(Icons.qr_code_scanner, color: Colors.white, size: 28),
+                            label: const Text("Enlazar a otro piloto", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: Colors.orange,
                               foregroundColor: Colors.white,
                               elevation: 0,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                              minimumSize: Size(double.infinity, 54),
+                              minimumSize: const Size(double.infinity, 64),
                             ),
                             onPressed: _showQRDialog,
                           )
@@ -504,17 +577,24 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                         itemCount: otherPeers.length,
                         itemBuilder: (context, index) {
                           final peer = otherPeers[index];
-                          return Card(
-                            margin: EdgeInsets.only(bottom: 12),
-                            color: Colors.white10,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E1E1E),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: Colors.white.withOpacity(0.05)),
+                            ),
                             child: ListTile(
-                              contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                              leading: CircleAvatar(
-                                backgroundColor: Colors.orange,
-                                child: Icon(Icons.person, color: Colors.white),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              leading: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.orangeAccent.withOpacity(0.2),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.person_rounded, color: Colors.orangeAccent),
                               ),
-                              title: Text(peer.name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                              title: Text(peer.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white)),
                               subtitle: Row(
                                 children: [
                                   if (!peer.canHear) Icon(Icons.volume_off, size: 16, color: Colors.red),
@@ -525,37 +605,11 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  IconButton(
-                                    icon: Icon(
-                                      (peer.canHear && peer.canSpeakTo) ? Icons.do_not_disturb_on : Icons.check_circle,
-                                      color: (peer.canHear && peer.canSpeakTo) ? Colors.redAccent : Colors.greenAccent,
-                                    ),
-                                    tooltip: "Alternar todo",
-                                    onPressed: () {
-                                      bool turnOn = !(peer.canHear && peer.canSpeakTo);
-                                      setState(() {
-                                        peer.canHear = turnOn;
-                                        peer.canSpeakTo = turnOn;
-                                      });
-                                      widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
-                                    },
-                                  ),
-                                  IconButton(
-                                    icon: Icon(peer.canSpeakTo ? Icons.mic : Icons.mic_off, color: peer.canSpeakTo ? Colors.green : Colors.grey),
-                                    tooltip: "Mi micrófono",
-                                    onPressed: () {
-                                      setState(() => peer.canSpeakTo = !peer.canSpeakTo);
-                                      widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
-                                    },
-                                  ),
-                                  IconButton(
-                                    icon: Icon(peer.canHear ? Icons.headset : Icons.headset_off, color: peer.canHear ? Colors.green : Colors.grey),
-                                    tooltip: "Escucharlo",
-                                    onPressed: () {
-                                      setState(() => peer.canHear = !peer.canHear);
-                                      widget.networkService.updatePeerPrefs(peer.ip, peer.canHear, peer.canSpeakTo);
-                                    },
-                                  ),
+                                  Icon(peer.canSpeakTo ? Icons.mic : Icons.mic_off, color: peer.canSpeakTo ? Colors.orangeAccent : Colors.white38, size: 24),
+                                  const SizedBox(width: 12),
+                                  Icon(peer.canHear ? Icons.headset : Icons.headset_off, color: peer.canHear ? Colors.orangeAccent : Colors.white38, size: 24),
+                                  const SizedBox(width: 8),
+                                  const Icon(Icons.chevron_right, color: Colors.white24, size: 28),
                                 ],
                               ),
                               onTap: () => _showPeerSettings(context, peer),
@@ -576,26 +630,42 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
     );
   }
 
-  Widget _buildGlobalControl({required IconData icon, required Color color, required String label, required VoidCallback onTap}) {
+  Widget _buildActionCard({required IconData icon, required bool isActive, required String label, required VoidCallback onTap}) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(vertical: 16.0),
+          decoration: BoxDecoration(
+            color: isActive ? Colors.orange.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isActive ? Colors.orange.withValues(alpha: 0.5) : Colors.white12,
+            ),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, color: isActive ? Colors.orange : Colors.white54, size: 32),
+              const SizedBox(height: 8),
+              Text(label, style: TextStyle(color: isActive ? Colors.orange : Colors.white54, fontSize: 13, fontWeight: FontWeight.bold)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVolumeBtn(IconData icon, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-        child: Column(
-          children: [
-            Container(
-              padding: EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: color.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: color, size: 28),
-            ),
-            SizedBox(height: 8),
-            Text(label, style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
-          ],
-        ),
+      child: Container(
+        width: 72,
+        height: 64,
+        alignment: Alignment.center,
+        child: Icon(icon, color: Colors.orangeAccent, size: 36),
       ),
     );
   }

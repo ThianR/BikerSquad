@@ -1,0 +1,10 @@
+UI: Rediseño completo de Splash Screen y Enjambre Activo (Glove-Friendly)
+
+- Splash Screen: Reemplazo del ícono adaptativo blanco de Android 12+ por un spinner naranja personalizado (splash_spinner.xml) usando windowSplashScreenAnimatedIcon. Transición suave con Fade-in al logo de BikerSquad en Flutter.
+- Enjambre Activo: Transformación completa de la UI para uso con guantes.
+  - Controles globales convertidos a Tarjetas de Acción de gran tamaño.
+  - Reemplazo del slider de volumen por botones masivos de [-] y [+].
+  - Modo "Solo mi voz" convertido a tarjeta 100% interactiva.
+  - Botón de Desconexión anclado al fondo y protegido con Long-Press.
+  - Limpieza de la lista de pilotos: se eliminaron los íconos pequeños interactivos de la ListTile, reemplazados por una tarjeta de piloto clickeable que abre un menú inferior (BottomSheet) reestructurado con botones gigantes.
+- General: Se mejoró la distribución del Home Screen centralizando el logotipo.

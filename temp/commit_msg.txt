@@ -1,0 +1,11 @@
+feat: corregir audio en Hotspot Samsung y optimizar red del enjambre
+
+- Audio: Usar MediaRecorder.AudioSource.MIC con ruteo de dispositivo preferido 
+  para evitar que la capa de hardware (HAL) de Samsung silencie el micrófono 
+  durante el uso de Wi-Fi Hotspot.
+- Red: Permitir al Host enviar paquetes de audio a los clientes inmediatamente 
+  sin esperar al registro completo de presencia.
+- Audio: Reducir el umbral de detección de voz (VAD) a 80.0 para soportar 
+  micrófonos de intercomunicador de baja ganancia.
+- Android: Agregar la bandera RECEIVER_EXPORTED y bloque try-catch en 
+  registerReceiver para compatibilidad con Android 13+.

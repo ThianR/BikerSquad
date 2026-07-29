@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spinner animado para el splash de Android 12+ (windowSplashScreenAnimatedIcon) -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="288dp"
+            android:height="288dp"
+            android:viewportWidth="288"
+            android:viewportHeight="288">
+            <!-- Pista del anillo (gris muy sutil) -->
+            <path
+                android:fillColor="@android:color/transparent"
+                android:pathData="M 144,44 A 100,100 0 1,1 143.99,44"
+                android:strokeColor="#33FFFFFF"
+                android:strokeWidth="10"
+                android:strokeLineCap="round"/>
+            <!-- Arco giratorio naranja -->
+            <group
+                android:name="spinner_group"
+                android:pivotX="144"
+                android:pivotY="144">
+                <path
+                    android:name="spinner_arc"
+                    android:fillColor="@android:color/transparent"
+                    android:pathData="M 144,44 A 100,100 0 1,1 143.99,44"
+                    android:strokeColor="#FFAB40"
+                    android:strokeWidth="10"
+                    android:strokeLineCap="round"
+                    android:trimPathStart="0"
+                    android:trimPathEnd="0.25"/>
+            </group>
+        </vector>
+    </aapt:attr>
+    <target android:name="spinner_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:propertyName="rotation"
+                android:valueFrom="0"
+                android:valueTo="360"
+                android:duration="900"
+                android:repeatCount="infinite"
+                android:interpolator="@android:interpolator/linear"/>
+        </aapt:attr>
+    </target>
+</animated-vector>

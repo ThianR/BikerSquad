@@ -19,9 +19,84 @@ import 'modules/session/connection_progress_widget.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterForegroundTask.initCommunicationPort();
-  ProfileRepository repo = ProfileRepository();
-  Member prof = await repo.getLocalProfile();
-  runApp(BikeSquadApp(profile: prof));
+  runApp(const SplashEntry());
+}
+
+class SplashEntry extends StatelessWidget {
+  const SplashEntry({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(scaffoldBackgroundColor: const Color(0xFF121212)),
+      home: const SplashScreen(),
+    );
+  }
+}
+
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({Key? key}) : super(key: key);
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
+  late AnimationController _fadeController;
+  late Animation<double> _fadeAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _fadeController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+    _fadeAnim = CurvedAnimation(parent: _fadeController, curve: Curves.easeIn);
+    _fadeController.forward();
+    _loadAndNavigate();
+  }
+
+  void _loadAndNavigate() async {
+    ProfileRepository repo = ProfileRepository();
+    Member prof = await repo.getLocalProfile();
+    // Tiempo minimo para que el logo sea visible tras el spinner del sistema
+    await Future.delayed(const Duration(milliseconds: 800));
+    if (mounted) {
+      Navigator.of(context).pushReplacement(
+        PageRouteBuilder(
+          transitionDuration: const Duration(milliseconds: 400),
+          pageBuilder: (_, __, ___) => BikeSquadApp(profile: prof),
+          transitionsBuilder: (_, anim, __, child) =>
+              FadeTransition(opacity: anim, child: child),
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _fadeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      body: Center(
+        child: FadeTransition(
+          opacity: _fadeAnim,
+          child: Image.asset(
+            'assets/icons/icon1.png',
+            width: 180,
+            fit: BoxFit.contain,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class BikeSquadApp extends StatelessWidget {
@@ -34,10 +109,18 @@ class BikeSquadApp extends StatelessWidget {
       title: 'BikeSquad',
       theme: ThemeData(
         brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSwatch(
-          primarySwatch: Colors.orange,
-          brightness: Brightness.dark,
-        ).copyWith(secondary: Colors.orangeAccent),
+        scaffoldBackgroundColor: const Color(0xFF121212),
+        colorScheme: const ColorScheme.dark(
+          primary: Colors.orangeAccent,
+          secondary: Colors.orange,
+          surface: Color(0xFF1E1E1E),
+        ),
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          backgroundColor: Color(0xFF121212),
+          selectedItemColor: Colors.orangeAccent,
+          unselectedItemColor: Colors.white38,
+          elevation: 0,
+        ),
       ),
       home: MainNavigation(profile: profile),
     );
@@ -76,14 +159,20 @@ class _MainNavigationState extends State<MainNavigation> {
     ];
 
     return Scaffold(
+      backgroundColor: const Color(0xFF121212),
       body: _screens[_selectedIndex],
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedIndex,
-        onTap: (index) => setState(() => _selectedIndex = index),
-        items: [
-          BottomNavigationBarItem(icon: Icon(Icons.group), label: 'Enjambre'),
-          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
-        ],
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: Colors.white.withOpacity(0.05))),
+        ),
+        child: BottomNavigationBar(
+          currentIndex: _selectedIndex,
+          onTap: (index) => setState(() => _selectedIndex = index),
+          items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.group_rounded), label: 'Enjambre'),
+            BottomNavigationBarItem(icon: Icon(Icons.person_rounded), label: 'Perfil'),
+          ],
+        ),
       ),
     );
   }
@@ -95,68 +184,149 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text("BikeSquad", style: TextStyle(fontSize: 40, fontWeight: FontWeight.bold, color: Colors.orange)),
-          SizedBox(height: 8),
-          Text("Piloto: ${profile.name}", style: TextStyle(color: Colors.white70)),
-          SizedBox(height: 60),
-          _buildMenuButton(
-            context,
-            "Crear Enjambre",
-            "Inicia un hotspot y genera un QR",
-            Icons.wifi_tethering,
-            () => Navigator.push(context, MaterialPageRoute(builder: (c) => CreateSwarmScreen(currentProfile: profile))),
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 32.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: Colors.orangeAccent.withOpacity(0.2),
+                    child: Text(
+                      profile.name.isNotEmpty ? profile.name[0].toUpperCase() : 'B',
+                      style: const TextStyle(color: Colors.orangeAccent, fontSize: 24, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text("Bienvenido, piloto", style: TextStyle(color: Colors.white54, fontSize: 14)),
+                      Text(profile.name, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                ],
+              ),
+              Expanded(
+                child: Center(
+                  child: Opacity(
+                    opacity: 0.8,
+                    child: Image.asset(
+                      'assets/icons/icon2.png',
+                      width: 140,
+                    ),
+                  ),
+                ),
+              ),
+              _buildMenuCard(
+                context,
+                "Crear Enjambre",
+                "Inicia un hotspot y lidera la ruta",
+                Icons.wifi_tethering_rounded,
+                Colors.orangeAccent,
+                true,
+                () => Navigator.push(context, MaterialPageRoute(builder: (c) => CreateSwarmScreen(currentProfile: profile))),
+              ),
+              const SizedBox(height: 16),
+              _buildMenuCard(
+                context,
+                "Unirme a Enjambre",
+                "Escanea el QR de un amigo",
+                Icons.qr_code_scanner_rounded,
+                Colors.white,
+                false,
+                () => Navigator.push(context, MaterialPageRoute(builder: (c) => ScanQRPage(currentProfile: profile))),
+              ),
+              const SizedBox(height: 16),
+              _buildSecondaryButton(
+                context,
+                "Diagnosticar Red",
+                Icons.network_check_rounded,
+                () => Navigator.push(context, MaterialPageRoute(builder: (c) => NetworkDiagnosticScreen())),
+              ),
+              const SizedBox(height: 16),
+            ],
           ),
-          SizedBox(height: 24),
-          _buildMenuButton(
-            context,
-            "Unirme a Enjambre",
-            "Escanea el código QR de un amigo",
-            Icons.camera_alt,
-            () => Navigator.push(context, MaterialPageRoute(builder: (c) => ScanQRPage(currentProfile: profile))),
-          ),
-          SizedBox(height: 24),
-          _buildMenuButton(
-            context,
-            "Diagnosticar Red",
-            "Verifica la compatibilidad P2P de tu dispositivo",
-            Icons.network_check,
-            () => Navigator.push(context, MaterialPageRoute(builder: (c) => NetworkDiagnosticScreen())),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildMenuButton(BuildContext context, String title, String subtitle, IconData icon, VoidCallback onTap) {
+  Widget _buildMenuCard(BuildContext context, String title, String subtitle, IconData icon, Color accentColor, bool isPrimary, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(24),
       child: Container(
-        padding: EdgeInsets.all(24),
+        padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          gradient: LinearGradient(colors: [Colors.white12, Colors.transparent]),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white10),
+          color: const Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: isPrimary ? accentColor.withOpacity(0.3) : Colors.white.withOpacity(0.05)),
+          boxShadow: [
+            if (isPrimary)
+              BoxShadow(
+                color: accentColor.withOpacity(0.15),
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+              )
+            else
+              BoxShadow(
+                color: Colors.black.withOpacity(0.5),
+                blurRadius: 20,
+                offset: const Offset(0, 10),
+              )
+          ],
         ),
         child: Row(
           children: [
-            Icon(icon, size: 44, color: Colors.orange),
-            SizedBox(width: 24),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: accentColor.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 32, color: accentColor),
+            ),
+            const SizedBox(width: 20),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 4),
-                  Text(subtitle, style: TextStyle(color: Colors.white54, fontSize: 13)),
+                  Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white)),
+                  const SizedBox(height: 6),
+                  Text(subtitle, style: TextStyle(color: Colors.white.withOpacity(0.6), fontSize: 14)),
                 ],
               ),
             ),
+            Icon(Icons.chevron_right_rounded, color: Colors.white.withOpacity(0.3)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSecondaryButton(BuildContext context, String title, IconData icon, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.03),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withOpacity(0.08)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 20, color: Colors.white54),
+            const SizedBox(width: 12),
+            Text(title, style: const TextStyle(color: Colors.white54, fontSize: 16, fontWeight: FontWeight.w500)),
           ],
         ),
       ),
@@ -439,7 +609,7 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
     bool granted = await Navigator.push(
       context,
       MaterialPageRoute(builder: (c) => PermissionFlowScreen(
-        requiredPermissions: [Permission.location],
+        requiredPermissions: [Permission.location, Permission.nearbyWifiDevices, Permission.microphone],
       ))
     ) ?? false;
 

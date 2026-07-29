@@ -142,6 +142,7 @@ public class AudioCapturePlugin {
             }
 
             Log.d(TAG, "Solicitando inicio de SCO de forma asincrona...");
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             audioManager.startBluetoothSco();
             audioManager.setBluetoothScoOn(true);
             
@@ -447,6 +448,7 @@ public class AudioCapturePlugin {
         if (audioManager != null) {
             audioManager.setBluetoothScoOn(false);
             audioManager.stopBluetoothSco();
+            audioManager.setMode(AudioManager.MODE_NORMAL);
         }
     }
 }

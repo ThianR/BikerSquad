@@ -35,7 +35,6 @@ dependencies:
   mobile_scanner: ^7.2.0
   record: ^6.2.1
   opus_dart: ^3.0.1
-  sound_stream: ^0.4.2
   flutter_foreground_task: ^9.2.2
   wakelock_plus: ^1.6.1
   audio_session: ^0.2.4
@@ -52,11 +51,9 @@ flutter_launcher_icons:
   image_path: "assets/icons/icon1.png"
 
 flutter_native_splash:
-  background_image: "assets/images/fondo1.png"
-  image: "assets/icons/icon2.png"
+  color: "#121212"
   android_12:
-    image: "assets/icons/icon2.png"
-    color: "#1d1d1d"
+    color: "#121212"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

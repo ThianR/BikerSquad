@@ -39,6 +39,12 @@ build_locked_*/
 .settings/
 /sesiones/  
 
+# AI / Antigravity / Claude
+.agents/
+.claude/
+CLAUDE.md
+CLAUDE_CONTRIBUTORS.md
+
 # OS
 .DS_Store
 Thumbs.db
