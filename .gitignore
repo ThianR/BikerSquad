@@ -38,6 +38,8 @@ build_locked_*/
 .project
 .settings/
 /sesiones/  
+/temp/
+/test/
 
 # AI / Antigravity / Claude
 .agents/

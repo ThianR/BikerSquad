@@ -38,6 +38,7 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
   final AudioEngine _audioEngine = AudioEngine();
   StreamSubscription? _micSub;
   StreamSubscription? _networkAudioSub;
+  StreamSubscription? _controlSub;
   
   static const _multicastChannel = MethodChannel('com.thianr.bikersquad/multicast');
 
@@ -50,6 +51,14 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
     // Iniciar P2P Heartbeat
     widget.networkService.startPresence(widget.currentProfile.name);
     _initAudio();
+    
+    _controlSub = widget.networkService.controlStream.listen((event) {
+      if (event == "HOST_DISCONNECTED") {
+        _handleHostDisconnected();
+      } else if (event == "WIFI_WEAK") {
+        _showWifiWarning();
+      }
+    });
     
     // Configurar y arrancar Foreground Service
     FlutterForegroundTask.addTaskDataCallback(_onReceiveTaskData);
@@ -163,6 +172,39 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
     });
   }
 
+  void _handleHostDisconnected() {
+    if (!mounted) return;
+    _closeApplication(); // Opcionalmente pop(context) si no cerramos la app entera
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.grey[900],
+        title: const Text('Conexión Perdida', style: TextStyle(color: Colors.orange)),
+        content: const Text('El Host ha abandonado la sesión o se ha perdido la conexión de red.', style: TextStyle(color: Colors.white70)),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+            },
+            child: const Text('Aceptar', style: TextStyle(color: Colors.orange)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showWifiWarning() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Señal WiFi débil. El audio podría entrecortarse.'),
+        backgroundColor: Colors.orange,
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     WakelockPlus.disable();
@@ -173,6 +215,7 @@ class _ActiveSwarmScreenState extends State<ActiveSwarmScreen> {
     
     _micSub?.cancel();
     _networkAudioSub?.cancel();
+    _controlSub?.cancel();
     _audioEngine.dispose();
     // Restaurar enrutamiento normal de red (devolver trafico a datos moviles)
     WiFiForIoTPlugin.forceWifiUsage(false).catchError((_) => false);

@@ -45,3 +45,7 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("io.github.jaredmdobson:concentus:1.0.1")
+}

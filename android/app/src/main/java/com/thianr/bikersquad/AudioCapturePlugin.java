@@ -26,6 +26,13 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import io.github.jaredmdobson.OpusEncoder;
+import io.github.jaredmdobson.OpusDecoder;
+import io.github.jaredmdobson.OpusApplication;
+import io.github.jaredmdobson.OpusException;
 
 import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.MethodChannel;
@@ -58,6 +65,13 @@ public class AudioCapturePlugin {
     
     private boolean shareAudio = false;
 
+    // Opus & JitterMixer
+    private OpusEncoder opusEncoder;
+    private static final int OPUS_FRAME_SIZE = 320; // 20ms @ 16kHz
+    private final ConcurrentHashMap<Byte, ConcurrentLinkedQueue<byte[]>> jitterBuffers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Byte, OpusDecoder> opusDecoders = new ConcurrentHashMap<>();
+    private volatile boolean isMixerRunning = false;
+    private Thread mixerThread;
     public void register(@NonNull FlutterEngine flutterEngine, Context context) {
         this.pluginContext = context;
         this.audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
@@ -82,14 +96,24 @@ public class AudioCapturePlugin {
                         result.success(true);
                         break;
                     case "playChunk":
-                        byte[] pcmData = call.argument("pcmData");
-                        if (pcmData != null) {
-                            playChunk(pcmData);
+                        byte[] opusData = call.argument("opusData");
+                        Integer senderId = call.argument("senderId");
+                        if (opusData != null && senderId != null) {
+                            queueOpusPacket(senderId.byteValue(), opusData);
                         }
                         result.success(true);
                         break;
                     case "stopPlayer":
                         stopPlayer();
+                        result.success(true);
+                        break;
+                    case "setVolume":
+                        Double volume = call.argument("volume");
+                        if (volume != null) {
+                            if (audioTrack != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                audioTrack.setVolume(volume.floatValue());
+                            }
+                        }
                         result.success(true);
                         break;
                     default:
@@ -242,6 +266,12 @@ public class AudioCapturePlugin {
                 return;
             }
 
+            try {
+                opusEncoder = new OpusEncoder(SAMPLE_RATE, 1, OpusApplication.OPUS_APPLICATION_VOIP);
+            } catch (OpusException e) {
+                Log.e(TAG, "Error inicializando OpusEncoder", e);
+            }
+
             // --- Configurar AudioTrack (reproduccion / altavoz del casco) ---
             initPlayerInternal(btSpeaker);
 
@@ -273,23 +303,35 @@ public class AudioCapturePlugin {
             audioRecord.startRecording();
 
             captureThread = new Thread(() -> {
-                byte[] buffer = new byte[640];
+                short[] shortBuffer = new short[OPUS_FRAME_SIZE];
+                byte[] encodedBuffer = new byte[1275]; // Max Opus packet size
                 while (isCapturing) {
-                    int bytesRead = audioRecord.read(buffer, 0, buffer.length);
-                    if (bytesRead > 0) {
-                        if (audioDumpStream != null) {
-                            try {
-                                audioDumpStream.write(buffer, 0, bytesRead);
-                            } catch (Exception e) {
-                                Log.e(TAG, "Error escribiendo dump de audio", e);
-                            }
+                    int shortsRead = audioRecord.read(shortBuffer, 0, shortBuffer.length, AudioRecord.READ_BLOCKING);
+                    if (shortsRead > 0) {
+                        // VAD
+                        double sum = 0.0;
+                        for (int i = 0; i < shortsRead; i++) {
+                            sum += (shortBuffer[i] * shortBuffer[i]);
                         }
-                        if (eventSink != null) {
-                            byte[] chunk = new byte[bytesRead];
-                            System.arraycopy(buffer, 0, chunk, 0, bytesRead);
-                            mainHandler.post(() -> {
-                                if (eventSink != null) eventSink.success(chunk);
-                            });
+                        double rms = Math.sqrt(sum / shortsRead);
+                        
+                        if (rms > 80.0) { // Umbral VAD
+                            int encodedLength = 0;
+                            if (opusEncoder != null) {
+                                try {
+                                    encodedLength = opusEncoder.encode(shortBuffer, 0, OPUS_FRAME_SIZE, encodedBuffer, 0, encodedBuffer.length);
+                                } catch (OpusException e) {
+                                    Log.e(TAG, "Error codificando Opus", e);
+                                }
+                            }
+                            
+                            if (encodedLength > 0 && eventSink != null) {
+                                byte[] chunk = new byte[encodedLength];
+                                System.arraycopy(encodedBuffer, 0, chunk, 0, encodedLength);
+                                mainHandler.post(() -> {
+                                    if (eventSink != null) eventSink.success(chunk);
+                                });
+                            }
                         }
                     }
                 }
@@ -346,8 +388,12 @@ public class AudioCapturePlugin {
             bufferSize = SAMPLE_RATE * 2;
         }
 
+        // USAGE_MEDIA en lugar de USAGE_VOICE_COMMUNICATION para evitar que Android
+        // mantenga MODE_IN_COMMUNICATION activo despues de cerrar la sesion, lo cual
+        // enruta todo el audio del sistema al parlante de llamada (earpiece).
+        // El ruteo al dispositivo BT se gestiona explicitamente con setPreferredDevice.
         AudioAttributes.Builder attributesBuilder = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
                 
         AudioFormat.Builder formatBuilder = new AudioFormat.Builder()
@@ -383,7 +429,8 @@ public class AudioCapturePlugin {
 
         if (audioTrack.getState() == AudioTrack.STATE_INITIALIZED) {
             audioTrack.play();
-            Log.d(TAG, "AudioTrack iniciado correctamente.");
+            startJitterMixer();
+            Log.d(TAG, "AudioTrack y JitterMixer iniciados correctamente.");
         } else {
             Log.e(TAG, "Error inicializando AudioTrack");
             audioTrack.release();
@@ -391,24 +438,95 @@ public class AudioCapturePlugin {
         }
     }
 
-    private void playChunk(byte[] pcmData) {
-        if (playExecutor != null && audioTrack != null && audioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-            playExecutor.execute(() -> {
-                try {
-                    if (audioTrack != null) {
-                        audioTrack.write(pcmData, 0, pcmData.length);
-                    }
-                } catch (Exception e) {
-                    Log.e(TAG, "Error escribiendo en AudioTrack", e);
-                }
-            });
+    private void queueOpusPacket(byte senderId, byte[] opusData) {
+        if (!jitterBuffers.containsKey(senderId)) {
+            jitterBuffers.put(senderId, new ConcurrentLinkedQueue<>());
         }
+        ConcurrentLinkedQueue<byte[]> queue = jitterBuffers.get(senderId);
+        if (queue != null) {
+            // Limitar el buffer a 5 frames (100ms) para evitar latencia excesiva
+            if (queue.size() > 5) {
+                queue.poll();
+            }
+            queue.offer(opusData);
+        }
+    }
+
+    private void startJitterMixer() {
+        if (isMixerRunning) return;
+        isMixerRunning = true;
+        
+        mixerThread = new Thread(() -> {
+            short[] mixedPcm = new short[OPUS_FRAME_SIZE];
+            byte[] outBytes = new byte[OPUS_FRAME_SIZE * 2];
+            
+            while (isMixerRunning) {
+                boolean hasAudio = false;
+                for (int i = 0; i < OPUS_FRAME_SIZE; i++) mixedPcm[i] = 0;
+                
+                for (Byte senderId : jitterBuffers.keySet()) {
+                    ConcurrentLinkedQueue<byte[]> queue = jitterBuffers.get(senderId);
+                    OpusDecoder decoder = opusDecoders.get(senderId);
+                    
+                    if (decoder == null) {
+                        try {
+                            decoder = new OpusDecoder(SAMPLE_RATE, 1);
+                            opusDecoders.put(senderId, decoder);
+                        } catch (OpusException e) {
+                            Log.e(TAG, "Error inicializando OpusDecoder", e);
+                            continue;
+                        }
+                    }
+                    
+                    byte[] opusPayload = (queue != null) ? queue.poll() : null;
+                    short[] decodedPcm = new short[OPUS_FRAME_SIZE];
+                    
+                    try {
+                        if (opusPayload != null && opusPayload.length > 0) {
+                            decoder.decode(opusPayload, 0, opusPayload.length, decodedPcm, 0, OPUS_FRAME_SIZE, false);
+                            hasAudio = true;
+                        } else {
+                            // Packet Loss Concealment (PLC)
+                            decoder.decode(null, 0, 0, decodedPcm, 0, OPUS_FRAME_SIZE, false);
+                        }
+                    } catch (OpusException e) {
+                        Log.e(TAG, "Opus decode error", e);
+                    }
+                    
+                    // Mezcla PCM con Soft-Clipping (Clamping)
+                    for (int i = 0; i < OPUS_FRAME_SIZE; i++) {
+                        int sum = mixedPcm[i] + decodedPcm[i];
+                        if (sum > 32767) sum = 32767;
+                        else if (sum < -32768) sum = -32768;
+                        mixedPcm[i] = (short) sum;
+                    }
+                }
+                
+                if (hasAudio && audioTrack != null && audioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                    for (int i = 0; i < OPUS_FRAME_SIZE; i++) {
+                        outBytes[i * 2] = (byte) (mixedPcm[i] & 0xFF);
+                        outBytes[i * 2 + 1] = (byte) ((mixedPcm[i] >> 8) & 0xFF);
+                    }
+                    audioTrack.write(outBytes, 0, outBytes.length);
+                } else {
+                    try { Thread.sleep(20); } catch (InterruptedException ignored) {}
+                }
+            }
+        }, "JitterMixerThread");
+        mixerThread.setPriority(Thread.MAX_PRIORITY);
+        mixerThread.start();
     }
 
     private void stopPlayer() {
         if (playExecutor != null) {
             playExecutor.shutdownNow();
             playExecutor = null;
+        }
+        
+        isMixerRunning = false;
+        if (mixerThread != null) {
+            try { mixerThread.join(1000); } catch (InterruptedException ignored) {}
+            mixerThread = null;
         }
 
         if (audioTrack != null) {
@@ -421,6 +539,14 @@ public class AudioCapturePlugin {
                 Log.e(TAG, "Error deteniendo AudioTrack", e);
             }
             audioTrack = null;
+        }
+
+        // Restaurar el modo de audio del sistema
+        if (audioManager != null) {
+            audioManager.setBluetoothScoOn(false);
+            audioManager.stopBluetoothSco();
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+            Log.d(TAG, "stopPlayer: modo de audio restaurado a MODE_NORMAL.");
         }
     }
 

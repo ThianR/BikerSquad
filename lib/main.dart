@@ -679,6 +679,28 @@ class _CreateSwarmScreenState extends State<CreateSwarmScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text("Por favor, baja la barra de notificaciones y enciende tu 'Hotspot' o 'Punto de Acceso' con estos datos:\n\nSSID: ${_ssidController.text}\nPassword: ${_passController.text}", style: TextStyle(color: Colors.white)),
+                SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.1),
+                    border: Border.all(color: Colors.orange.withValues(alpha: 0.5)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.tips_and_updates, color: Colors.orange, size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Consejo de alcance: Configura la 'Banda' de tu Hotspot en 2.4 GHz (Ajustes de tu celular) para obtener el doble de distancia en la ruta.",
+                          style: TextStyle(color: Colors.orange, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 if (isChecking) ...[
                   SizedBox(height: 16),
                   CircularProgressIndicator(color: Colors.orange),

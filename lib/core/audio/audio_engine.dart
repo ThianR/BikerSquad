@@ -28,6 +28,7 @@ class AudioEngine {
   
   bool _isIntentionalStop = false;
   bool _isRestarting = false;
+  bool _isInterruptedByOS = false;
   StreamSubscription? _interruptionSub;
 
   // Estado observable del microfono para que la UI reaccione
@@ -44,6 +45,7 @@ class AudioEngine {
 
   void setVolume(double volume) {
     _intercomVolume = volume;
+    try { _captureMethod.invokeMethod('setVolume', {'volume': volume}); } catch (_) {}
   }
 
   // Alterna entre modo 'Solo mi voz' y 'Compartir audio'.
@@ -80,8 +82,10 @@ class AudioEngine {
     // Monitorear cuando el SO intenta interrumpir el audio
     _interruptionSub = session.interruptionEventStream.listen((event) {
       print('[AudioEngine] Interruption event: begin=${event.begin}, type=${event.type}');
-      if (!event.begin && !_isIntentionalStop) {
-        _checkAndRestartCapture();
+      if (event.begin) {
+        _pauseForInterruption();
+      } else if (!event.begin && !_isIntentionalStop) {
+        _resumeAfterInterruption();
       }
     });
 
@@ -127,9 +131,9 @@ class AudioEngine {
           micStatusNotifier.value = MicStatus.active;
         }
         
-        if (_isVoiceActive(pcmData)) {
-          _microphoneController.add(List<int>.from(pcmData));
-        }
+        // La capa nativa Java ya aplicó VAD y Opus Encode.
+        // Si recibimos data aquí, es porque hay voz y ya está comprimida en Opus.
+        _microphoneController.add(List<int>.from(pcmData));
       }, onError: (error) {
         print('[AudioEngine] Error en stream nativo de microfono: $error');
         _onMicLost();
@@ -158,8 +162,23 @@ class AudioEngine {
 
   // Punto central cuando se detecta que el microfono cayo
   void _onMicLost() {
-    if (_isIntentionalStop) return;
+    if (_isIntentionalStop || _isInterruptedByOS) return;
     micStatusNotifier.value = MicStatus.lost;
+    _checkAndRestartCapture();
+  }
+
+  void _pauseForInterruption() {
+    if (_isIntentionalStop) return;
+    _isInterruptedByOS = true;
+    _heartbeatTimer?.cancel();
+    _nativeAudioSub?.cancel();
+    try { _captureMethod.invokeMethod('stop'); } catch (_) {}
+    micStatusNotifier.value = MicStatus.lost;
+  }
+
+  void _resumeAfterInterruption() {
+    if (_isIntentionalStop || !_isInterruptedByOS) return;
+    _isInterruptedByOS = false;
     _checkAndRestartCapture();
   }
 
@@ -187,44 +206,22 @@ class AudioEngine {
     try { await _captureMethod.invokeMethod('stop'); } catch (_) {}
   }
 
-  // Reproduce el buffer de audio recibido.
-  Future<void> playOpusAudio(List<int> audioBytes) async {
-    List<int> scaledBytes = audioBytes;
-    if (_intercomVolume != 1.0) {
-      scaledBytes = List<int>.filled(audioBytes.length, 0);
-      for (int i = 0; i < audioBytes.length - 1; i += 2) {
-        int sample = audioBytes[i] | (audioBytes[i + 1] << 8);
-        if (sample > 32767) sample -= 65536;
-        
-        sample = (sample * _intercomVolume).round();
-        if (sample > 32767) sample = 32767;
-        if (sample < -32768) sample = -32768;
-        
-        scaledBytes[i] = sample & 0xFF;
-        scaledBytes[i + 1] = (sample >> 8) & 0xFF;
-      }
-    }
+  // Reproduce el paquete de audio (ahora Opus comprimido).
+  // Espera el formato: [1 byte SenderId] [N bytes Opus Payload]
+  Future<void> playOpusAudio(List<int> payload) async {
+    if (payload.isEmpty) return;
     
-    final pcmData = Uint8List.fromList(scaledBytes);
+    int senderId = payload[0];
+    final opusData = Uint8List.fromList(payload.sublist(1));
+    
     try {
-      await _captureMethod.invokeMethod('playChunk', {'pcmData': pcmData});
+      await _captureMethod.invokeMethod('playChunk', {
+        'senderId': senderId,
+        'opusData': opusData,
+      });
     } catch (e) {
-      print('[AudioEngine] Error reproduciendo chunk de audio: $e');
+      print('[AudioEngine] Error enviando chunk Opus a nativo: $e');
     }
-  }
-
-  bool _isVoiceActive(Uint8List pcmData) {
-    if (pcmData.isEmpty) return false;
-    double sum = 0.0;
-    
-    for (int i = 0; i < pcmData.length - 1; i += 2) {
-      int sample = pcmData[i] | (pcmData[i + 1] << 8);
-      if (sample > 32767) sample -= 65536;
-      sum += (sample * sample);
-    }
-    
-    double rms = sqrt(sum / (pcmData.length / 2));
-    return rms > _vadThreshold;
   }
 
   void dispose() {

@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:wifi_iot/wifi_iot.dart';
+import 'dart:math';
 import '../models/peer.dart';
+import '../security/crypto_service.dart';
+import '../security/encrypted_packet.dart';
 
 // Servicio de Red: Gestion de Sockets UDP (Audio) y TCP (Control/Handshake)
 // Añadido: Control de pares (Peers) por Broadcast UDP y Unicast de audio.
@@ -10,6 +14,17 @@ class NetworkService {
   int controlPort = 44445;
   int discoveryPort = 44446;
   int presencePort = 44447;
+
+  // Criptografía y Jitter Buffer headers
+  late final CryptoService _cryptoService;
+  final int senderId = Random().nextInt(256);
+  int _sequenceNumber = 0;
+
+  NetworkService() {
+    // Inicializar con una clave quemada para esta POC (32 bytes).
+    // En el futuro, esto se debe derivar o intercambiar de forma segura.
+    _cryptoService = CryptoService(List<int>.generate(32, (i) => i));
+  }
 
   // Puerto de discovery SIEMPRE fijo: el cliente escucha aqui y el Host envia aqui.
   // No puede cambiar dinamicamente porque el cliente debe saber donde escuchar antes de unirse.
@@ -33,6 +48,11 @@ class NetworkService {
   // Mapa interno de Peers
   final Map<String, SwarmPeer> _peers = {};
 
+  // Throttling de avisos WiFi: evitar spam de WIFI_WEAK
+  DateTime? _lastWifiWeakEmit;
+  bool _lastWifiWasStrong = true; // Asumimos que arranca con buena senal
+  static const Duration _wifiWeakCooldown = Duration(minutes: 15);
+
   // Streams para exponer paquetes a la capa superior
   final StreamController<List<int>> _audioStreamController = StreamController<List<int>>.broadcast();
   Stream<List<int>> get audioStream => _audioStreamController.stream;
@@ -55,7 +75,33 @@ class NetworkService {
     // para enviar Heartbeats garantizados, evadiendo fallos de UDP Unicast/Broadcast.
 
     // Emitir presencia constante (Heartbeat) via TCP
-    _presenceTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
+    _presenceTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      // 1. Monitoreo de WiFi RSSI con throttling inteligente
+      try {
+        final signal = await WiFiForIoTPlugin.getCurrentSignalStrength();
+        if (signal != null && signal < -80) {
+          // Senal debil: emitir WIFI_WEAK solo si es la primera transicion
+          // (estaba fuerte y ahora cayo) o si pasaron 15 minutos desde el ultimo aviso.
+          final now = DateTime.now();
+          final shouldEmit = _lastWifiWasStrong ||
+              _lastWifiWeakEmit == null ||
+              now.difference(_lastWifiWeakEmit!) >= _wifiWeakCooldown;
+          
+          if (shouldEmit) {
+            _controlStreamController.add("WIFI_WEAK");
+            _lastWifiWeakEmit = now;
+          }
+          _lastWifiWasStrong = false;
+        } else if (signal != null && signal >= -80) {
+          // Senal recuperada: reiniciar el ciclo de throttling
+          _lastWifiWasStrong = true;
+          _controlStreamController.add("WIFI_STRONG");
+        }
+      } catch (_) {
+        // Ignorar si no hay permisos de ubicación
+      }
+
+      // 2. Presencia
       if (_localUserName != null) {
         String msg = "PEER_PRESENCE:$_localUserName\n";
         
@@ -399,8 +445,10 @@ class NetworkService {
       }
     }, onError: (e) {
       // Ignorar errores de socket (Broken pipe) sin crashear la app
+      _controlStreamController.add("HOST_DISCONNECTED");
     }, onDone: () {
       // Conexion terminada con el Host
+      _controlStreamController.add("HOST_DISCONNECTED");
     });
 
     // UDP: Inicializar socket de audio y escuchar
@@ -416,28 +464,52 @@ class NetworkService {
           if (_peers.containsKey(senderIp) && _peers[senderIp]!.canHear == false) {
              return; 
           }
-          _audioStreamController.add(datagram.data);
+          
+          try {
+             // 1. Parsear el paquete en formato Wire
+             final packet = EncryptedPacket.fromBytes(datagram.data);
+             
+             // 2. Descifrar el Opus Payload
+             final opusPayload = _cryptoService.decryptPacket(packet);
+             
+             // 3. Empaquetar y enviarlo al Motor de Audio (JitterMixer)
+             // Formato interno hacia la capa nativa (Dart -> Java): [1 byte SenderId] [N bytes Opus]
+             final payload = <int>[packet.senderId, ...opusPayload];
+             _audioStreamController.add(payload);
+          } catch (e) {
+             // Paquete corrupto, manipulado o descifrado fallido.
+             // Se ignora silenciosamente.
+          }
         }
       }
     });
   }
 
-  // Envia el paquete criptografico usando UNICAST a las IPs especificas permitidas
-  void sendAudioPacket(List<int> encryptedPayload, {bool globalMute = false}) {
+  // Envia el paquete de audio crudo (ahora Opus Payload) usando UNICAST y cifrado GCM
+  void sendAudioPacket(List<int> opusPayload, {bool globalMute = false}) {
     if (globalMute) return;
+    
+    // Cifrar el Opus Payload
+    _sequenceNumber = (_sequenceNumber + 1) & 0xFFFF; // Wrap around a 16-bit
+    final packet = _cryptoService.encryptPacket(
+      opusPayload, 
+      senderId: senderId, 
+      sequenceNumber: _sequenceNumber
+    );
+    final wireData = packet.toBytes();
     
     // Si somos Cliente, solo podemos hablarle al Host (y el Host se encarga del Relay)
     if (_hostIp != null) {
        if (_peers.containsKey(_hostIp) && _peers[_hostIp]!.canSpeakTo == false) return;
-       _audioSocket?.send(encryptedPayload, InternetAddress(_hostIp!), audioPort);
+       _audioSocket?.send(wireData, InternetAddress(_hostIp!), audioPort);
        return;
     }
     
-    // Si somos Host, le enviamos nuestro audio a todos los clientes permitidos
+    // Si somos Host, le enviamos nuestro audio cifrado a todos los clientes permitidos
     final activeIps = _connectedSockets.map((s) => s.remoteAddress.address).toSet();
     for (String clientIp in activeIps) {
        if (!_peers.containsKey(clientIp) || _peers[clientIp]!.canSpeakTo) {
-          _audioSocket?.send(encryptedPayload, InternetAddress(clientIp), audioPort);
+          _audioSocket?.send(wireData, InternetAddress(clientIp), audioPort);
        }
     }
   }
